@@ -1,0 +1,20 @@
+{
+  "version": "0.2.0",
+  "release_date": "2026-11-30",
+  "force_update": false,
+  "changelog": [
+    "软件正式更名为「文件处理」，全面启用纯中文桌面界面与「首页概览」",
+    "新增「去重中心」与一键自动去重（完全重复/高相似连拍识别、回收站与永久清理、4重防误删校验）",
+    "升级彩色「分类脑图」，新增安全删除分类（照片无损迁移）、节点改名与多选批量重命名",
+    "新增按场景/属性/类型一键规则重命名并支持整批一键撤销",
+    "新增作者微信号（好运连连 / fhzyk34995）自愿赞赏入口与跨端口自动检查更新"
+  ],
+  "downloads": {
+    "win_x64": {
+      "url": "https://github.com/v3hgod/file-processing/releases/download/v0.2.0/file-processing-Setup-0.2.0.exe",
+      "backup_url": "https://github.com/v3hgod/file-processing/releases/latest",
+      "sha256": "a1343f58d344004e25dddd1beed06dbbdeec36d5b59116ac3e58b16b469855bf",
+      "size_bytes": 505171402
+    }
+  }
+}

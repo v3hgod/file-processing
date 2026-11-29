@@ -1,0 +1,157 @@
+{
+  "version": "1.0.0",
+  "domains": [
+    {
+      "id": "domain_photo",
+      "media_type": "photo",
+      "name": "照片",
+      "slug": "photo",
+      "folder_name": "照片",
+      "level": 0,
+      "node_kind": "domain",
+      "is_enabled": true,
+      "is_system": true,
+      "sort_order": 1,
+      "children": [
+        {
+          "id": "cat_photo_portrait",
+          "name": "人像",
+          "slug": "photo-portrait",
+          "folder_name": "人像",
+          "level": 1,
+          "node_kind": "category",
+          "sort_order": 1,
+          "rules": {
+            "clip_prompts": ["portrait of a person", "group photo of people", "selfie"],
+            "subject_key": "portrait"
+          },
+          "children": [
+            { "id": "sub_portrait_family", "name": "家人", "slug": "photo-portrait-family", "folder_name": "家人", "sort_order": 1 },
+            { "id": "sub_portrait_friends", "name": "朋友", "slug": "photo-portrait-friends", "folder_name": "朋友", "sort_order": 2 },
+            { "id": "sub_portrait_selfie", "name": "自拍", "slug": "photo-portrait-selfie", "folder_name": "自拍", "sort_order": 3 },
+            { "id": "sub_portrait_group", "name": "多人合影", "slug": "photo-portrait-group", "folder_name": "多人合影", "sort_order": 4 },
+            { "id": "sub_portrait_id", "name": "证件照", "slug": "photo-portrait-id", "folder_name": "证件照", "sort_order": 5 }
+          ]
+        },
+        {
+          "id": "cat_photo_location",
+          "name": "地点",
+          "slug": "photo-location",
+          "folder_name": "地点",
+          "level": 1,
+          "node_kind": "category",
+          "sort_order": 2,
+          "rules": {
+            "clip_prompts": ["city street landmark", "travel check-in architecture", "tourist attraction"],
+            "subject_key": "location",
+            "auto_extend_by_city": true
+          },
+          "children": [
+            { "id": "sub_location_travel", "name": "旅行足迹", "slug": "photo-location-travel", "folder_name": "旅行足迹", "sort_order": 1 },
+            { "id": "sub_location_city", "name": "城市街景", "slug": "photo-location-city", "folder_name": "城市街景", "sort_order": 2 },
+            { "id": "sub_location_home", "name": "居家环境", "slug": "photo-location-home", "folder_name": "居家环境", "sort_order": 3 },
+            { "id": "sub_location_work", "name": "工作场所", "slug": "photo-location-work", "folder_name": "工作场所", "sort_order": 4 }
+          ]
+        },
+        {
+          "id": "cat_photo_landscape",
+          "name": "风景",
+          "slug": "photo-landscape",
+          "folder_name": "风景",
+          "level": 1,
+          "node_kind": "category",
+          "sort_order": 3,
+          "rules": {
+            "clip_prompts": ["natural landscape mountains lake", "ocean beach sunset", "scenic sky clouds"],
+            "subject_key": "landscape"
+          },
+          "children": [
+            { "id": "sub_landscape_nature", "name": "山水自然", "slug": "photo-landscape-nature", "folder_name": "山水自然", "sort_order": 1 },
+            { "id": "sub_landscape_sea", "name": "海滨日落", "slug": "photo-landscape-sea", "folder_name": "海滨日落", "sort_order": 2 },
+            { "id": "sub_landscape_arch", "name": "人文建筑", "slug": "photo-landscape-arch", "folder_name": "人文建筑", "sort_order": 3 },
+            { "id": "sub_landscape_night", "name": "夜景星空", "slug": "photo-landscape-night", "folder_name": "夜景星空", "sort_order": 4 }
+          ]
+        },
+        {
+          "id": "cat_photo_life",
+          "name": "生活",
+          "slug": "photo-life",
+          "folder_name": "生活",
+          "level": 1,
+          "node_kind": "category",
+          "sort_order": 4,
+          "rules": {
+            "clip_prompts": ["food dish meal", "pet cat dog", "daily life object", "receipt screenshot document"],
+            "subject_key": "life"
+          },
+          "children": [
+            { "id": "sub_life_food", "name": "美食", "slug": "photo-life-food", "folder_name": "美食", "sort_order": 1 },
+            { "id": "sub_life_pet", "name": "宠物", "slug": "photo-life-pet", "folder_name": "宠物", "sort_order": 2 },
+            { "id": "sub_life_daily", "name": "日常随拍", "slug": "photo-life-daily", "folder_name": "日常随拍", "sort_order": 3 },
+            { "id": "sub_life_sport", "name": "运动兴趣", "slug": "photo-life-sport", "folder_name": "运动兴趣", "sort_order": 4 },
+            { "id": "sub_life_receipts", "name": "截图与票据", "slug": "photo-life-receipts", "folder_name": "截图与票据", "sort_order": 5 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "domain_audio",
+      "media_type": "audio",
+      "name": "录音",
+      "slug": "audio",
+      "folder_name": "录音",
+      "level": 0,
+      "node_kind": "domain",
+      "is_enabled": false,
+      "is_system": true,
+      "sort_order": 2,
+      "children": []
+    },
+    {
+      "id": "domain_document",
+      "media_type": "document",
+      "name": "文档",
+      "slug": "document",
+      "folder_name": "文档",
+      "level": 0,
+      "node_kind": "domain",
+      "is_enabled": false,
+      "is_system": true,
+      "sort_order": 3,
+      "children": []
+    },
+    {
+      "id": "domain_video",
+      "media_type": "video",
+      "name": "视频",
+      "slug": "video",
+      "folder_name": "视频",
+      "level": 0,
+      "node_kind": "domain",
+      "is_enabled": false,
+      "is_system": true,
+      "sort_order": 4,
+      "children": []
+    }
+  ],
+  "conflict_resolution": {
+    "strategy": "subject_weight",
+    "portrait_min_area_ratio": 0.045,
+    "portrait_min_det_score": 0.65,
+    "landscape_max_face_area_ratio": 0.025,
+    "fallback_priority": ["portrait", "location", "landscape", "life"]
+  },
+  "junk_triage_rules": {
+    "screenshot_filename_prefixes": ["screenshot", "screen_shot", "snipaste", "wx_camera_screen", "截屏", "截图"],
+    "wechat_cache_path_keywords": ["wechat files", "msgattach", "image\\thumb", "cache"],
+    "min_valid_photo_bytes": 51200,
+    "min_valid_photo_edge_px": 320,
+    "blur_laplacian_threshold": 45.0,
+    "receipt_ocr_keywords": ["发票", "金额", "合计", "订单号", "验证码", "快递单号", "付款成功"]
+  },
+  "album_clustering": {
+    "max_gap_hours": 18,
+    "max_distance_km": 35.0,
+    "min_assets_per_event_album": 4
+  }
+}

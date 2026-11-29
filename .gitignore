@@ -1,0 +1,30 @@
+# Python / Backend
+backend/.venv/
+backend/build/
+backend/dist/
+backend/**/__pycache__/
+backend/**/.pytest_cache/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+
+# Node / Electron / Release artifacts
+apps/desktop/node_modules/
+apps/desktop/dist/
+apps/desktop/dist-electron/
+release/
+*.exe
+*.blockmap
+
+# Local DBs, caches, OS junk & personal local folders
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.log
+.DS_Store
+Thumbs.db
+新建文件夹/
+照片/
+SHA256SUMS

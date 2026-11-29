@@ -1,0 +1,30 @@
+appId: com.fileorganizer.desktop
+productName: 文件处理
+copyright: Copyright © 2026 好运连连
+electronDist: ./node_modules/electron/dist
+directories:
+  output: ../../release
+  buildResources: build
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+extraResources:
+  - from: ../../backend/dist/organizer-sidecar
+    to: backend
+asar: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 文件处理
+  artifactName: 文件处理-Setup-${version}.${ext}
