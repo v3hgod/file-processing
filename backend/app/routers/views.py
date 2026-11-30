@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.db.fts_sync import sync_asset_fts
 from app.db.session import get_db_connection
-from app.routers.assets import query_assets_shared
+from app.routers.assets import photo_search_candidates, query_assets_shared
 from app.services.album_clusterer import recluster_event_albums
 from app.services.events import event_bus
 
@@ -856,69 +856,101 @@ def get_places_stats(request: Request) -> dict:
     }
 
 
+def _place_cell_bounds(row: int, column: int, step: float) -> tuple[float, float, float, float]:
+    return row * step, (row + 1) * step, column * step, (column + 1) * step
+
+
+@router.get("/api/places/map")
+def get_places_map(
+    request: Request,
+    step: float = Query(default=24, ge=0.025, le=90, allow_inf_nan=False),
+    south: float = Query(default=-90, ge=-90, le=90, allow_inf_nan=False),
+    north: float = Query(default=90, ge=-90, le=90, allow_inf_nan=False),
+    west: float = Query(default=-180, ge=-180, le=180, allow_inf_nan=False),
+    east: float = Query(default=180, ge=-180, le=180, allow_inf_nan=False),
+    city: str | None = None,
+) -> dict:
+    if south > north or west > east:
+        raise HTTPException(400, "地图范围无效")
+    with get_db_connection(request.app.state.settings.db_path) as conn:
+        rows = conn.execute(
+            """
+            WITH points AS (
+                SELECT floor(pd.latitude / ?) AS cell_row, floor(pd.longitude / ?) AS cell_col,
+                       pd.latitude, pd.longitude, a.id
+                FROM photo_details pd JOIN assets a ON a.id = pd.asset_id
+                WHERE a.is_missing = 0 AND pd.latitude BETWEEN ? AND ?
+                  AND pd.longitude BETWEEN ? AND ?
+                  AND (? IS NULL OR COALESCE(NULLIF(pd.city, ''), NULLIF(pd.province, ''), '未解析定位') = ?)
+            )
+            SELECT cell_row AS row, cell_col AS column, AVG(latitude) AS latitude, AVG(longitude) AS longitude,
+                   COUNT(*) AS count, MAX(id) AS cover_id
+            FROM points GROUP BY cell_row, cell_col ORDER BY count DESC, row, column LIMIT 300
+            """,
+            (step, step, south, north, west, east, city, city),
+        ).fetchall()
+    return {"clusters": [dict(row) for row in rows]}
+
+
+@router.get("/api/places/map/photos")
+def get_place_photos(
+    request: Request,
+    row: int = Query(ge=-4000, le=4000),
+    column: int = Query(ge=-8000, le=8000),
+    step: float = Query(ge=0.025, le=90, allow_inf_nan=False),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=60, ge=1, le=100),
+    city: str | None = None,
+) -> dict:
+    south, north, west, east = _place_cell_bounds(row, column, step)
+    with get_db_connection(request.app.state.settings.db_path) as conn:
+        matches = conn.execute(
+            """
+            SELECT a.id, COUNT(*) OVER () AS total
+            FROM photo_details pd JOIN assets a ON a.id = pd.asset_id
+            WHERE a.is_missing = 0 AND pd.latitude >= ? AND pd.latitude < ?
+              AND pd.longitude >= ? AND pd.longitude < ?
+              AND pd.latitude BETWEEN -90 AND 90 AND pd.longitude BETWEEN -180 AND 180
+              AND (? IS NULL OR COALESCE(NULLIF(pd.city, ''), NULLIF(pd.province, ''), '未解析定位') = ?)
+            ORDER BY COALESCE(a.captured_at, a.file_mtime) DESC, a.created_at DESC, a.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (south, north, west, east, city, city, limit, offset),
+        ).fetchall()
+        _, items = query_assets_shared(conn, asset_ids_filter=[match["id"] for match in matches], limit=limit)
+    return {"items": items, "total": matches[0]["total"] if matches else 0}
+
+
 @router.post("/api/search")
 def unified_search(payload: SearchRequest, request: Request) -> dict:
     settings = request.app.state.settings
+    scope = dict(
+    node_id=payload.node_id,
+    album_id=payload.album_id,
+    person_id=payload.person_id,
+    person_ids=payload.person_ids,
+    source_id=payload.source_id,
+    device=payload.device,
+    media_kind=payload.media_kind,
+    triage_status=payload.triage_status,
+    dominant_subject=payload.dominant_subject,
+    city=payload.city,
+    cities=payload.cities,
+    themes=payload.themes,
+    tags=payload.tags,
+    year=payload.year,
+    year_month=payload.year_month,
+    day=payload.day,
+    locked_only=payload.locked_only,
+    date_from=payload.date_from,
+    date_to=payload.date_to,
+    )
     with get_db_connection(settings.db_path) as conn:
+        scores = photo_search_candidates(conn, request, payload.query, scope)
         total, items = query_assets_shared(
-            conn,
-            node_id=payload.node_id,
-            album_id=payload.album_id,
-            person_id=payload.person_id,
-            person_ids=payload.person_ids,
-            source_id=payload.source_id,
-            device=payload.device,
-            media_kind=payload.media_kind,
-            triage_status=payload.triage_status,
-            dominant_subject=payload.dominant_subject,
-            city=payload.city,
-            cities=payload.cities,
-            themes=payload.themes,
-            tags=payload.tags,
-            year=payload.year,
-            year_month=payload.year_month,
-            day=payload.day,
-            locked_only=payload.locked_only,
-            date_from=payload.date_from,
-            date_to=payload.date_to,
-            q=payload.query,
-            limit=payload.limit,
-            offset=payload.offset,
+            conn, **scope, q=payload.query, semantic_ids=list(scores), limit=payload.limit, offset=payload.offset
         )
-
-        # Augment with Chinese-CLIP semantic vector matches when query has semantic words
-        raw_q = (payload.query or "").strip()
-        if raw_q and not raw_q.isdigit():
-            ai_manager = getattr(request.app.state, "ai_manager", None)
-            vector_index = getattr(request.app.state, "vector_index", None)
-            if ai_manager is not None and vector_index is not None and vector_index.count > 0:
-                q_vec = ai_manager.clip_engine.encode_text(raw_q)
-                if q_vec is not None:
-                    vec_hits = vector_index.search(q_vec, top_k=payload.limit)
-                    if vec_hits:
-                        score_map = dict(vec_hits)
-                        _, vec_items = query_assets_shared(
-                            conn,
-                            node_id=payload.node_id,
-                            album_id=payload.album_id,
-                            person_id=payload.person_id,
-                            triage_status=payload.triage_status,
-                            dominant_subject=payload.dominant_subject,
-                            city=payload.city,
-                            date_from=payload.date_from,
-                            date_to=payload.date_to,
-                            asset_ids_filter=list(score_map.keys()),
-                            limit=payload.limit,
-                            offset=0,
-                        )
-                        existing_ids = {item["id"] for item in items}
-                        vec_items.sort(
-                            key=lambda it: score_map.get(it["id"], 0.0),
-                            reverse=True,
-                        )
-                        for it in vec_items:
-                            it["semantic_score"] = score_map.get(it["id"])
-                            if it["id"] not in existing_ids:
-                                items.append(it)
-                        total = max(total, len(items))
-    return {"total": total, "items": items[: payload.limit]}
+    for item in items:
+        if item["id"] in scores:
+            item["semantic_score"] = scores[item["id"]]
+    return {"total": total, "items": items}

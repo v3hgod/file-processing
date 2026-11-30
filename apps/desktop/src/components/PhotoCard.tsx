@@ -9,6 +9,7 @@ interface PhotoCardProps {
   selectable?: boolean;
   checked?: boolean;
   onToggleCheck?: (assetId: string) => void;
+  quickLook?: boolean;
 }
 
 export const PhotoCard = memo(function PhotoCard({
@@ -17,6 +18,7 @@ export const PhotoCard = memo(function PhotoCard({
   selectable = false,
   checked = false,
   onToggleCheck,
+  quickLook = false,
 }: PhotoCardProps) {
   const isJunk = asset.triage_status === 'junk_suspected' || asset.triage_status === 'junk_confirmed';
   const isLocked = Boolean(asset.is_locked || asset.source_locked);
@@ -24,17 +26,29 @@ export const PhotoCard = memo(function PhotoCard({
   return (
     <div
       className={`photo-card ${checked ? 'checked' : ''}`}
+      tabIndex={quickLook ? 0 : undefined}
+      data-asset-id={asset.id}
       draggable
       onDragStart={(e) => {
         e.dataTransfer.setData('application/x-asset-id', asset.id);
         e.dataTransfer.effectAllowed = 'move';
       }}
       onClick={() => {
+        if (quickLook) return;
         if (selectable && onToggleCheck && checked) {
           onToggleCheck(asset.id);
           return;
         }
         onSelect(asset);
+      }}
+      onDoubleClick={(event) => {
+        if (quickLook && !(event.target as HTMLElement).closest('label, input')) onSelect(asset);
+      }}
+      onKeyDown={(event) => {
+        if (quickLook && event.target === event.currentTarget && (event.key === ' ' || event.key === 'Enter')) {
+          event.preventDefault();
+          onSelect(asset);
+        }
       }}
       title={`${asset.file_name}\n${asset.current_path}${isLocked ? '\n🔒 已锁定保护：只新增不删减、不调整' : '\n提示：可拖拽到左侧脑图节点修改分类'}`}
     >

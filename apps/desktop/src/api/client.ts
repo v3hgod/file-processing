@@ -12,6 +12,10 @@ import type {
   MediaSource,
   PersonItem,
   PlaceStat,
+  PlaceCluster,
+  OcrResult,
+  LibraryScale,
+  LibrarySummary,
   ProposalItem,
   RecoverableAssetItem,
   RenamePreset,
@@ -158,7 +162,7 @@ export const api = {
   },
   getTimeline: (params: {
     triageStatus?: string;
-    granularity?: 'year' | 'month' | 'day';
+    granularity?: LibraryScale;
     q?: string;
     sourceId?: string;
     device?: string;
@@ -169,6 +173,8 @@ export const api = {
     tags?: string[];
     year?: string;
     yearMonth?: string;
+    day?: string;
+    summary?: boolean;
     lockedOnly?: boolean;
     limit?: number;
     offset?: number;
@@ -189,8 +195,10 @@ export const api = {
     if (params.tags?.length) sp.set('tags', params.tags.join(','));
     if (params.year && params.year !== 'all') sp.set('year', params.year);
     if (params.yearMonth && params.yearMonth !== 'all') sp.set('year_month', params.yearMonth);
+    if (params.day && params.day !== 'all') sp.set('day', params.day);
+    if (params.summary) sp.set('summary', 'true');
     if (params.lockedOnly !== undefined) sp.set('locked_only', String(params.lockedOnly));
-    return apiFetch<{ total: number; years: string[]; groups: TimelineGroup[] }>(
+    return apiFetch<{ total: number; years: string[]; groups: TimelineGroup[]; summaries?: LibrarySummary[] }>(
       `/api/timeline?${sp.toString()}`,
       { signal },
     );
@@ -405,6 +413,16 @@ export const api = {
       body: JSON.stringify(cfg),
     }),
   getPlacesStats: () => apiFetch<{ gps_total: number; places: PlaceStat[] }>('/api/places/stats'),
+  getPlaceClusters: (query: URLSearchParams, signal: AbortSignal) =>
+    apiFetch<{ clusters: PlaceCluster[] }>(`/api/places/map?${query}`, { signal }),
+  getPlacePhotos: (query: URLSearchParams, signal: AbortSignal) =>
+    apiFetch<{ items: AssetItem[]; total: number }>(`/api/places/map/photos?${query}`, { signal }),
+  getAssetOcr: (id: string, signal: AbortSignal) =>
+    apiFetch<OcrResult>(`/api/assets/${id}/ocr`, { signal }),
+  createBurstAlbum: (groupId: string, ids: string[], coverId: string) =>
+    apiFetch<{ album_id: string; count: number; created: boolean }>('/api/dedup/burst-album', {
+      method: 'POST', body: JSON.stringify({ group_id: groupId, asset_ids: ids, cover_id: coverId }),
+    }),
   search: (payload: {
     query?: string;
     node_id?: string;
@@ -586,10 +604,10 @@ export const api = {
     album_id?: string;
     person_id?: string;
     city?: string;
-  }) =>
+  }, signal?: AbortSignal) =>
     apiFetch<{ total: number; changed_count: number; items: RenamePreviewItem[] }>(
       '/api/rename/preview',
-      { method: 'POST', body: JSON.stringify(payload) },
+      { method: 'POST', body: JSON.stringify(payload), signal },
     ),
   executeRename: (items: Array<{ asset_id: string; new_name: string }>, scopeLabel?: string) =>
     apiFetch<{ batch_id: string; success_count: number; failed_count: number; status: string }>(

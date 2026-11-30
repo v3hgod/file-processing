@@ -316,7 +316,7 @@ class AiPipelineManager:
                 fast_meta=_fast_metadata(row), faces=faces, clip_scores=clip_scores,
                 ocr_text=row["ocr_text"],
             )
-            if decision.confidence < 0.86 and indexed_file_version(row) == version:
+            if (decision.confidence < 0.86 or vlm_config.get("analysis_mode") == "all") and indexed_file_version(row) == version:
                 vlm_res = refine_with_vlm(
                     image_path=fpath, vlm_config=vlm_config, candidate_categories=candidate_paths or [],
                 )

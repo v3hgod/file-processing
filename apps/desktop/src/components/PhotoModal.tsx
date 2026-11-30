@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, FolderPlus, FolderSearch, Lock, Plus, Tag, Unlock, Users, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, FolderPlus, FolderSearch, Info, Lock, Plus, Tag, Unlock, Users, X } from 'lucide-react';
 import { api, buildPreviewUrl } from '../api/client';
 import type { AlbumItem, AssetItem, PersonItem, TagDefinition, TaxonomyNode } from '../types/api';
 import { PhotoPreview } from './PhotoPreview';
+import { OfflineMap } from './OfflineMap';
 
 interface PhotoModalProps {
   asset: AssetItem | null;
+  immersive?: boolean;
   previous?: AssetItem;
   next?: AssetItem;
   onNavigate?: (asset: AssetItem) => void;
@@ -33,6 +35,7 @@ function flattenNodes(roots: TaxonomyNode[]): Array<{ id: string; label: string 
 
 export function PhotoModal({
   asset,
+  immersive = false,
   previous,
   next,
   onNavigate,
@@ -45,12 +48,19 @@ export function PhotoModal({
   onUpdatedAsset,
 }: PhotoModalProps) {
   const [tags, setTags] = useState<string[]>([]);
+  const [tagSources, setTagSources] = useState<Record<string, string[]>>({});
   const [newTagInput, setNewTagInput] = useState('');
   const [selectedPresetTag, setSelectedPresetTag] = useState('');
   const [targetAlbumId, setTargetAlbumId] = useState('');
   const [targetPersonId, setTargetPersonId] = useState('');
   const [isLockedLocal, setIsLockedLocal] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const dialog = useRef<HTMLDivElement>(null);
+  const id = asset?.id;
+  useEffect(() => {
+    if (immersive && id) dialog.current?.focus();
+  }, [immersive, id]);
 
   useEffect(() => {
     if (!asset) return;
@@ -59,7 +69,11 @@ export function PhotoModal({
     setTags(asset.tags ?? []);
     let current = true;
     void api.getAssetTags(asset.id).then((res) => {
-      if (current) setTags(Array.from(new Set(res.items.map((t) => t.tag_value))));
+      if (!current) return;
+      const sources: Record<string, string[]> = Object.create(null);
+      for (const tag of res.items) (sources[tag.tag_value] ??= []).push(tag.source);
+      setTagSources(sources);
+      setTags(Object.keys(sources));
     }).catch(() => { /* Use the tags included with the photo. */ });
     return () => { current = false; };
   }, [asset]);
@@ -82,18 +96,22 @@ export function PhotoModal({
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]')) return;
+      if (event.key !== 'Escape' && window.getSelection()?.toString()) return;
       const neighbor = event.key === 'ArrowLeft' ? previous : event.key === 'ArrowRight' ? next : undefined;
       if (neighbor && onNavigate) {
         event.preventDefault();
         onNavigate(neighbor);
-      } else if (event.key === 'Escape') {
+      } else if (immersive && event.key.toLowerCase() === 'i' && !event.repeat) {
+        event.preventDefault();
+        setInspectorOpen((open) => !open);
+      } else if (event.key === 'Escape' || (immersive && event.key === ' ' && event.target === dialog.current && !event.repeat)) {
         event.preventDefault();
         onClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [asset, previous, next, onNavigate, onClose]);
+  }, [asset, previous, next, onNavigate, onClose, immersive]);
 
   if (!asset) return null;
   const flatOptions = flattenNodes(nodes);
@@ -132,9 +150,17 @@ export function PhotoModal({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-        <PhotoPreview key={asset.id} asset={asset}>
+    <div className={`modal-backdrop ${immersive ? 'quicklook-backdrop' : ''}`} onClick={onClose}>
+      <div className={`modal-card ${immersive ? 'quicklook-card' : ''}`} ref={dialog}
+        aria-label={asset.file_name} aria-modal="true" role="dialog" tabIndex={-1} onClick={(e) => e.stopPropagation()}>
+        <PhotoPreview key={asset.id} asset={asset} interactive={immersive} >
+          {immersive && <div className="quicklook-header">
+            <span title={asset.file_name}>{asset.file_name}</span>
+            <button type="button" className="btn" aria-pressed={inspectorOpen} onClick={() => setInspectorOpen(!inspectorOpen)}>
+              <Info size={16} /> 信息
+            </button>
+            <button type="button" className="btn" aria-label="关闭照片预览" onClick={onClose}><X size={17} /></button>
+          </div>}
           {onNavigate && (previous || next) && (
             <div className="modal-preview-navigation">
               <button type="button" className="btn" disabled={!previous} aria-label="上一张"
@@ -145,7 +171,7 @@ export function PhotoModal({
           )}
         </PhotoPreview>
 
-        <div className="modal-meta">
+        {(!immersive || inspectorOpen) && <div className="modal-meta">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
             <strong style={{ fontSize: 15, wordBreak: 'break-all', flex: 1 }}>{asset.file_name}</strong>
             <button
@@ -198,6 +224,12 @@ export function PhotoModal({
                 ? `${asset.city ? `${asset.city} · ` : ''}${asset.latitude}, ${asset.longitude}`
                 : '无定位信息'}
             </div>
+            {immersive && asset.latitude !== null && asset.longitude !== null && (
+              <div className="inspector-map" aria-label="照片拍摄位置">
+                <OfflineMap camera={{ longitude: asset.longitude, latitude: asset.latitude, zoom: 9 }}
+                  size={{ width: 280, height: 126 }} point={[asset.longitude, asset.latitude]} />
+              </div>
+            )}
             <div>
               <b>当前路径：</b>
               <span style={{ wordBreak: 'break-all', color: '#64748b' }}>
@@ -247,6 +279,7 @@ export function PhotoModal({
                 tags.map((t) => (
                   <span
                     key={t}
+                    title={tagSources[t]?.map((source) => source === 'vlm' ? '视觉模型' : source === 'manual' ? '手动' : source).join('、')}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -439,7 +472,7 @@ export function PhotoModal({
             <FolderSearch size={15} />
             在资源管理器中定位文件
           </button>
-        </div>
+        </div>}
       </div>
     </div>
   );

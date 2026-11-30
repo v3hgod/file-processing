@@ -87,6 +87,7 @@ class VectorSearchIndex:
         query_embedding: list[float],
         top_k: int = 120,
         min_score: float = 0.21,
+        allowed_ids: set[str] | None = None,
     ) -> list[tuple[str, float]]:
         q = np.asarray(query_embedding, dtype=np.float32)
         norm = float(np.linalg.norm(q))
@@ -97,7 +98,11 @@ class VectorSearchIndex:
             if self._matrix is None or len(self._asset_ids) == 0 or q.shape[0] != self._dim:
                 return []
             scores = self._matrix @ q
-            idx_sorted = np.argsort(-scores)
+            if allowed_ids is not None:
+                positions = [self._id_to_pos[asset_id] for asset_id in sorted(allowed_ids) if asset_id in self._id_to_pos]
+                idx_sorted = np.asarray(positions, dtype=np.intp)[np.argsort(-scores[positions], kind="stable")]
+            else:
+                idx_sorted = np.argsort(-scores, kind="stable")
             hits: list[tuple[str, float]] = []
             for idx in idx_sorted[:top_k]:
                 score = float(scores[idx])

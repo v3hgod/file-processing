@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from urllib.parse import urlsplit
 from PIL import Image, ImageOps
 
 DEFAULT_VLM_SYSTEM_PROMPT = (
@@ -425,6 +426,14 @@ def test_vlm_connection(vlm_config: dict[str, Any]) -> dict[str, Any]:
         }
 
 
+def is_local_vlm_url(base_url: str) -> bool:
+    try:
+        endpoint = urlsplit(base_url)
+        return endpoint.scheme in {"http", "https"} and endpoint.hostname in {"localhost", "127.0.0.1", "::1"}
+    except ValueError:
+        return False
+
+
 def refine_with_vlm(
     *,
     image_path: Path,
@@ -437,6 +446,8 @@ def refine_with_vlm(
 
     provider = str(vlm_config.get("provider") or "ollama")
     base_url = str(vlm_config.get("base_url") or "http://127.0.0.1:11434").rstrip("/")
+    if not is_local_vlm_url(base_url) and vlm_config.get("allow_cloud") is not True:
+        return None
     model = str(vlm_config.get("model") or "qwen2.5vl:7b")
     api_key = str(vlm_config.get("api_key") or "")
     timeout = float(vlm_config.get("timeout_sec") or 24.0)

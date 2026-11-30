@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   CheckCheck,
@@ -63,6 +63,10 @@ function formatBatchStatus(status: string): string {
 }
 
 interface OrganizeViewProps {
+  onOpenClassification: () => void;
+  onOpenRename: () => void;
+  onOpenDedup: () => void;
+  onOpenScopedOrganize: () => void;
   treeRoots: TaxonomyNode[];
   onRefreshLibrary: () => Promise<void>;
 }
@@ -103,7 +107,9 @@ function getBatchTypeTheme(mode: string): {
   return { label: formatBatchMode(mode), bg: 'var(--bg-muted)', color: 'var(--text-secondary)', border: 'var(--border-subtle)' };
 }
 
-export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps) {
+export function OrganizeView({
+  treeRoots, onRefreshLibrary, onOpenClassification, onOpenRename, onOpenDedup, onOpenScopedOrganize,
+}: OrganizeViewProps) {
   const [subTab, setSubTab] = useState<'proposals' | 'dedup' | 'batches'>('proposals');
   const [batchCategory, setBatchCategory] = useState<'all' | 'move' | 'copy' | 'rename' | 'dedup'>('all');
   const [batchStatusFilter, setBatchStatusFilter] = useState<'all' | 'completed' | 'rolled_back'>('all');
@@ -113,7 +119,6 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
   const [junkStrategy, setJunkStrategy] = useState<'quarantine' | 'receipts'>('quarantine');
 
   const [proposals, setProposals] = useState<ProposalItem[]>([]);
-  const [summary, setSummary] = useState<Record<string, number>>({});
   const [batches, setBatches] = useState<ExecutionBatchItem[]>([]);
   const [batchMeta, setBatchMeta] = useState<Omit<ExecutionBatchesResponse, 'items'>>({});
   const [dedup, setDedup] = useState<{
@@ -123,6 +128,9 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
     similar_groups: DuplicateGroup[];
   } | null>(null);
 
+  const initialized = useRef(false);
+  const [executeReview, setExecuteReview] = useState<string[] | null>(null);
+  const [isExecuting, setIsExecuting] = useState(false);
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const flatNodes = flattenNodes(treeRoots);
 
@@ -133,16 +141,16 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
       api.listBatches(batchCategory),
       api.getDedupGroups(),
     ]);
-    if (cfg.target_root && !targetRoot) {
-      setTargetRoot(cfg.target_root);
+    if (!initialized.current) {
+      initialized.current = true;
+      if (cfg.target_root) setTargetRoot(cfg.target_root);
+      if (cfg.mode) setMode(cfg.mode);
     }
-    if (cfg.mode) setMode(cfg.mode);
     setProposals(propRes.items);
-    setSummary(propRes.summary);
     setBatches(batchRes.items);
     setBatchMeta({ counts: batchRes.counts, summary: batchRes.summary });
     setDedup(dedupRes);
-  }, [targetRoot, batchCategory]);
+  }, [batchCategory]);
 
   useEffect(() => {
     void loadData();
@@ -159,6 +167,7 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
     const cleanRoot = targetRoot.trim();
     setBusyMessage(cleanRoot ? '正在生成整理预览方案...' : '正在基于原文件目录生成就地整理方案...');
     try {
+      setExecuteReview(null);
       await api.generateProposals({
         target_root: cleanRoot,
         in_place: !cleanRoot,
@@ -168,26 +177,33 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
         force_regenerate: true,
       });
       await loadData();
-    } finally {
-      setBusyMessage(null);
+      setBusyMessage('整理预览已生成。');
+    } catch (err) {
+      setBusyMessage(String(err));
     }
   };
 
   const handleApproveAll = async () => {
-    await api.batchProposalAction('approve_all');
+    await api.batchProposalAction('approve_selected', pendingIds);
     await loadData();
   };
 
   const handleExecute = async () => {
-    setBusyMessage('正在安全执行整理并写入撤销日志...');
+    if (!executeReview?.length || isExecuting) return;
+    setIsExecuting(true);
+    setBusyMessage('正在执行整理并写入撤销日志…');
     try {
-      const res = await api.executeBatch(mode);
+      const res = await api.executeBatch(undefined, executeReview);
       setBusyMessage(
         `完成：成功 ${res.success_count} 项，失败 ${res.failed_count} 项（批号 ${res.batch_id}）`,
       );
+      setExecuteReview(null);
       await Promise.all([loadData(), onRefreshLibrary()]);
+      setSubTab('batches');
     } catch (err) {
       setBusyMessage(String(err));
+    } finally {
+      setIsExecuting(false);
     }
   };
 
@@ -202,8 +218,12 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
     }
   };
 
-  const approvedCount = (summary.approved ?? 0) + (summary.modified ?? 0);
-  const pendingCount = summary.pending ?? 0;
+  const reviewed = proposals.filter((proposal) =>
+    (proposal.status === 'approved' || proposal.status === 'modified') && proposal.action_type !== 'skip');
+  const pendingIds = proposals.filter((proposal) =>
+    proposal.status === 'pending' && proposal.action_type !== 'skip').map((proposal) => proposal.id);
+  const approvedCount = reviewed.length;
+  const pendingCount = pendingIds.length;
 
   const visibleBatches = useMemo(() => {
     if (batchStatusFilter === 'all') return batches;
@@ -214,9 +234,9 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
     <div className="scroll-view" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
         <div>
-          <h2 style={{ margin: 0, fontSize: 18 }}>整理提案审核与安全落地</h2>
+          <h2 style={{ margin: 0, fontSize: 18 }}>整理工作台</h2>
           <div style={{ fontSize: 12.5, color: '#64748b', marginTop: 4 }}>
-            先预览审核再执行：生成目标路径预览 → 确认/微调分类 → 安全落盘（遇重名自动加序号）→ 支持整批一键撤销
+            先审核源路径和目标路径。执行完成后可查看冲突、跳过项和整批撤销记录。
           </div>
         </div>
 
@@ -244,6 +264,20 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
           </button>
         </div>
       </div>
+
+      <div className="workbench-actions">
+        <button type="button" className="btn" onClick={onOpenClassification}>分类脑图</button>
+        <button type="button" className="btn" onClick={onOpenScopedOrganize}>按来源或图集整理</button>
+        <button type="button" className="btn" onClick={onOpenRename}>规则重命名预览</button>
+        <button type="button" className="btn" onClick={onOpenDedup}>去重与连拍图集</button>
+      </div>
+
+      {executeReview && <section className="workbench-review" aria-label="本次整理范围">
+        <strong>已选 {executeReview.length} 条已审核提案</strong>
+        <span>将按各提案中显示的源文件和目标路径执行。</span>
+        <button type="button" className="btn" disabled={isExecuting} onClick={() => setExecuteReview(null)}>返回审核</button>
+        <button type="button" className="btn btn-primary" disabled={isExecuting} onClick={() => void handleExecute()}>确认执行</button>
+      </section>}
 
       {busyMessage && <div className="scan-banner">{busyMessage}</div>}
 
@@ -327,13 +361,13 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
                   onClick={() => void handleApproveAll()}
                 >
                   <CheckCheck size={15} />
-                  全部批准 ({pendingCount})
+                  批准已加载提案 ({pendingCount})
                 </button>
                 <button
                   type="button"
                   className="btn btn-primary"
                   disabled={approvedCount === 0}
-                  onClick={() => void handleExecute()}
+                  onClick={() => setExecuteReview(reviewed.map((proposal) => proposal.id))}
                 >
                   <Play size={15} />
                   安全执行整理 ({approvedCount})

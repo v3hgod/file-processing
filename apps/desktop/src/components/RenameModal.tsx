@@ -34,7 +34,9 @@ export function RenameModal({
   const [variables, setVariables] = useState<RenameVariable[]>([]);
   const [template, setTemplate] = useState(defaultTemplate || '{YYYYMMDD}_{地点}_{小类}_{序号}');
   const [forceGlobal, setForceGlobal] = useState(false);
-  const [items, setItems] = useState<RenamePreviewItem[]>([]);
+  const [preview, setPreview] = useState<{ key: string; items: RenamePreviewItem[] }>();
+  const [previewPage, setPreviewPage] = useState(0);
+  const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
@@ -61,37 +63,39 @@ export function RenameModal({
     });
   }, [open, defaultTemplate]);
 
-  const runPreview = async (tpl: string) => {
-    if (!tpl.trim()) return;
-    setLoading(true);
-    try {
-      const res = forceGlobal
-        ? await api.previewRename({ template: tpl, node_id: 'domain_photo' })
-        : await api.previewRename({
-            template: tpl,
-            asset_ids: assetIds && assetIds.length > 0 ? assetIds : undefined,
-            album_id: !assetIds?.length ? albumId ?? undefined : undefined,
-            person_id: !assetIds?.length && !albumId ? personId ?? undefined : undefined,
-            city: !assetIds?.length && !albumId && !personId ? city ?? undefined : undefined,
-            node_id:
-              !assetIds?.length && !albumId && !personId && !city
-                ? nodeId ?? undefined
-                : undefined,
-          });
-      setItems(res.items);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const requestBody = JSON.stringify(forceGlobal ? { template, node_id: 'domain_photo' } : {
+    template,
+    asset_ids: assetIds?.length ? assetIds : undefined,
+    album_id: !assetIds?.length ? albumId ?? undefined : undefined,
+    person_id: !assetIds?.length && !albumId ? personId ?? undefined : undefined,
+    city: !assetIds?.length && !albumId && !personId ? city ?? undefined : undefined,
+    node_id: !assetIds?.length && !albumId && !personId && !city ? nodeId ?? undefined : undefined,
+  });
+  const previewKey = revision + ':' + requestBody;
+  const items = preview?.key === previewKey ? preview.items : [];
 
   useEffect(() => {
     if (!open) return;
-    const t = setTimeout(() => {
-      void runPreview(template);
+    const payload = JSON.parse(requestBody) as Parameters<typeof api.previewRename>[0];
+    setPreviewPage(0);
+    setPreview(undefined);
+    if (!payload.template.trim()) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void api.previewRename(payload, controller.signal).then((result) => {
+        if (!controller.signal.aborted) setPreview({ key: previewKey, items: result.items });
+      }).catch((error) => {
+        if (!controller.signal.aborted) setResultMsg(String(error));
+      }).finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
     }, 180);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, template, nodeId, albumId, personId, city, forceGlobal, assetIds?.length]);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [open, requestBody, previewKey]);
 
   if (!open) return null;
 
@@ -110,7 +114,9 @@ export function RenameModal({
         `已完成重命名：成功 ${res.success_count} 项，失败 ${res.failed_count} 项（批号 ${res.batch_id}，可在审核台执行历史按类型查看或一键撤销）`,
       );
       await onCompleted();
-      await runPreview(template);
+      setRevision((value) => value + 1);
+    } catch (error) {
+      setResultMsg(String(error));
     } finally {
       setExecuting(false);
     }
@@ -211,7 +217,7 @@ export function RenameModal({
           <button
             type="button"
             className="btn"
-            onClick={() => void runPreview(template)}
+            onClick={() => setRevision((value) => value + 1)}
             disabled={loading}
           >
             刷新预览
@@ -263,10 +269,10 @@ export function RenameModal({
                 </tr>
               </thead>
               <tbody>
-                {items.slice(0, 150).map((it) => (
+                {items.slice(previewPage * 150, (previewPage + 1) * 150).map((it) => (
                   <tr key={it.asset_id} style={{ borderTop: '1px solid #e2e8f0', background: '#fff' }}>
                     <td style={{ padding: '7px 12px', color: '#64748b' }}>{it.scene_label}</td>
-                    <td style={{ padding: '7px 12px', color: '#475569' }}>{it.old_name}</td>
+                    <td title={it.current_path} style={{ padding: '7px 12px', color: '#475569' }}>{it.old_name}</td>
                     <td style={{ padding: '7px 12px', fontWeight: 600, color: it.changed ? '#2563eb' : '#94a3b8' }}>
                       {it.new_name}
                     </td>
@@ -276,6 +282,13 @@ export function RenameModal({
             </table>
           )}
         </div>
+
+        {items.length > 150 && <div className="workbench-actions">
+          <button type="button" className="btn" disabled={previewPage === 0} onClick={() => setPreviewPage(previewPage - 1)}>上一页</button>
+          <span>预览 {previewPage + 1} / {Math.ceil(items.length / 150)} 页 · 共 {items.length} 项</span>
+          <button type="button" className="btn" disabled={(previewPage + 1) * 150 >= items.length}
+            onClick={() => setPreviewPage(previewPage + 1)}>下一页</button>
+        </div>}
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ fontSize: 12, color: '#64748b' }}>
@@ -288,7 +301,7 @@ export function RenameModal({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={executing || changedItems.length === 0}
+              disabled={loading || executing || changedItems.length === 0}
               onClick={() => void handleExecute()}
             >
               {executing ? <Sparkles size={14} /> : <Check size={14} />}

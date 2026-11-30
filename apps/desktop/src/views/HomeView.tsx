@@ -236,7 +236,7 @@ export function HomeView({
 
       {/* 4-Column Stitch KPI Stat Cards */}
       <section className="kpi-grid">
-        <div className="kpi-card" onClick={() => onJumpView('timeline')}>
+        <div className="kpi-card" onClick={() => onJumpView('library')}>
           <div className="kpi-card-head">
             <span>已纳管照片总数</span>
             <span className="kpi-icon-badge" style={{ background: '#eef4ff', color: '#0066ff' }}>

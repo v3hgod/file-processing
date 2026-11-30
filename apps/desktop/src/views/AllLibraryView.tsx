@@ -11,7 +11,7 @@ import {
   Users,
   Wand2,
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, buildThumbUrl } from '../api/client';
 import { EMPTY_GALLERY_FILTER, GalleryFilterBar } from '../components/GalleryFilterBar';
 import { VirtualPhotoGrid } from './VirtualPhotoGrid';
 import type {
@@ -19,6 +19,8 @@ import type {
   AssetItem,
   GalleryFacets,
   GalleryFilterState,
+  LibraryScale,
+  LibrarySummary,
   PersonItem,
   TagDefinition,
   TaxonomyNode,
@@ -60,7 +62,13 @@ export interface LibraryPreviewNavigation {
   next?: AssetItem;
 }
 
+export type LibraryScope = 'all' | 'normal' | 'junk_suspected' | 'locked';
+
 interface AllLibraryViewProps {
+  scopeTab: LibraryScope;
+  onChangeScope: (scope: LibraryScope) => void;
+  onBatchTriage: (ids: string[], status: 'normal' | 'ignored') => Promise<void>;
+  onBatchTrashJunk: (ids: string[]) => Promise<void>;
   query: string;
   facets: GalleryFacets | null;
   filter: GalleryFilterState;
@@ -94,6 +102,10 @@ export function AllLibraryView({
   facets,
   filter,
   onChangeFilter,
+  scopeTab,
+  onChangeScope,
+  onBatchTriage,
+  onBatchTrashJunk,
   treeRoots,
   albums,
   people = [],
@@ -107,8 +119,13 @@ export function AllLibraryView({
   previewAssetId,
   onPreviewNavigation,
 }: AllLibraryViewProps) {
-  const [granularity, setGranularity] = useState<'year' | 'month' | 'day'>('month');
-  const [scopeTab, setScopeTab] = useState<'all' | 'normal' | 'junk_suspected' | 'locked'>('all');
+  const [granularity, setGranularity] = useState<LibraryScale>('all');
+  const [originalRatio, setOriginalRatio] = useState(false);
+  const [summaries, setSummaries] = useState<LibrarySummary[]>([]);
+  const drillHistory = useRef<Array<{ filter: GalleryFilterState; scale: LibraryScale; scrollTop: number; loaded: number }>>([]);
+  const restoreScroll = useRef<number | null>(null);
+  const restoreLoaded = useRef(0);
+  const isSummary = granularity === 'year' || granularity === 'month';
   const [thumbSize, setThumbSize] = useState(148);
   const [groups, setGroups] = useState<TimelineGroup[]>([]);
   const [total, setTotal] = useState(0);
@@ -134,6 +151,7 @@ export function AllLibraryView({
     (offsetVal: number) => ({
       triageStatus: scopeTab === 'locked' ? 'all' : scopeTab,
       granularity,
+      summary: isSummary,
       q: query.trim() || undefined,
       sourceId: filter.sourceId || undefined,
       device: filter.device || undefined,
@@ -144,11 +162,12 @@ export function AllLibraryView({
       tags: filter.tags,
       year: filter.year,
       yearMonth: filter.yearMonth,
+      day: filter.day,
       lockedOnly: scopeTab === 'locked' ? true : undefined,
       limit: PAGE_SIZE,
       offset: offsetVal,
     }),
-    [scopeTab, granularity, query, filter],
+    [scopeTab, granularity, isSummary, query, filter],
   );
 
   const scopeKey = JSON.stringify(buildQueryParams(0));
@@ -162,25 +181,30 @@ export function AllLibraryView({
     else setLoadingMore(true);
     try {
       let offset = mode === 'refresh' ? 0 : loadedRef.current;
-      let target = mode === 'refresh' ? Math.max(PAGE_SIZE, loadedRef.current) : total;
+      let target = mode === 'refresh' ? Math.max(PAGE_SIZE, loadedRef.current, restoreLoaded.current) : total;
       let refreshed: TimelineGroup[] = [];
+      let refreshedSummaries: LibrarySummary[] = [];
       do {
         const limit = mode === 'next' ? PAGE_SIZE : Math.min(600, Math.max(PAGE_SIZE, target - offset));
         const page = await api.getTimeline({ ...buildQueryParams(offset), limit }, signal);
         if (signal.aborted) return;
-        const count = page.groups.reduce((sum, group) => sum + group.items.length, 0);
+        const periodItems = page.summaries ?? [];
+        const count = isSummary ? periodItems.length : page.groups.reduce((sum, group) => sum + group.items.length, 0);
         offset += count;
         target = mode === 'refresh' ? Math.min(target, page.total) : page.total;
         if (mode === 'refresh') {
           refreshed = mergeTimelineGroups(refreshed, page.groups);
+          refreshedSummaries.push(...periodItems);
         } else {
           setGroups((old) => mergeTimelineGroups(old, page.groups));
+          if (isSummary) setSummaries((old) => [...old, ...periodItems]);
           loadedRef.current = offset;
           setLoadedCount(offset);
           setTotal(count ? page.total : offset);
         }
         if (mode === 'refresh' && (!count || offset >= target)) {
           setGroups(refreshed);
+          setSummaries(refreshedSummaries);
           loadedRef.current = offset;
           setLoadedCount(offset);
           setTotal(page.total);
@@ -198,7 +222,7 @@ export function AllLibraryView({
         setLoadingMore(false);
       }
     }
-  }, [buildQueryParams, total]);
+  }, [buildQueryParams, isSummary, total]);
 
   const loadPagesRef = useRef(loadPages);
   useLayoutEffect(() => {
@@ -212,6 +236,7 @@ export function AllLibraryView({
     queryRef.current = scopeKey;
     if (scopeChanged) {
       setGroups([]);
+      setSummaries([]);
       setTotal(0);
       setSelectedIds([]);
       setLoadedCount(0);
@@ -228,6 +253,38 @@ export function AllLibraryView({
       clearTimeout(timer);
     };
   }, [scopeKey, refreshToken, onOpenAsset, query]);
+
+  useLayoutEffect(() => {
+    if (!loadedCount || restoreScroll.current === null || !scrollRootRef.current) return;
+    const top = restoreScroll.current;
+    const frame = requestAnimationFrame(() => {
+      if (scrollRootRef.current) scrollRootRef.current.scrollTop = top;
+      restoreScroll.current = null;
+      restoreLoaded.current = 0;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [loadedCount, scopeKey]);
+
+  const drill = (key: string, scale: 'year' | 'month' | 'day') => {
+    if (!/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(key)) return;
+    drillHistory.current.push({ filter, scale: granularity, scrollTop: scrollRootRef.current?.scrollTop ?? 0, loaded: loadedCount });
+    onChangeFilter({
+      ...filter,
+      year: key.slice(0, 4),
+      yearMonth: scale === 'year' ? 'all' : key.slice(0, 7),
+      day: scale === 'day' ? key : 'all',
+    });
+    setGranularity(scale === 'year' ? 'month' : scale === 'month' ? 'day' : 'all');
+  };
+
+  const goBack = () => {
+    const previous = drillHistory.current.pop();
+    if (!previous) return;
+    restoreScroll.current = previous.scrollTop;
+    restoreLoaded.current = previous.loaded;
+    setGranularity(previous.scale);
+    onChangeFilter(previous.filter);
+  };
 
   const loadLibrary = () => loadPages('refresh');
   const loadMore = useCallback(() => loadPages('next'), [loadPages]);
@@ -289,7 +346,7 @@ export function AllLibraryView({
           <h2 style={{ margin: 0, fontSize: 19, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 8 }}>
             <LayoutGrid size={19} color="#0071e3" />
             <span>
-              全部图库 ({loadedCount < total ? `已加载 ${loadedCount} / 共 ${total}` : `${total}`} 项)
+              图库 ({loadedCount < total ? `已加载 ${loadedCount} / 共 ${total}` : `${total}`} 项)
             </span>
           </h2>
           <div style={{ fontSize: 12.5, color: '#6e6e73', marginTop: 3 }}>
@@ -313,7 +370,7 @@ export function AllLibraryView({
                 className={`date-seg-btn ${scopeTab === val ? 'active' : ''}`}
                 onClick={() => {
                   setSelectedIds([]);
-                  setScopeTab(val);
+                  onChangeScope(val);
                 }}
               >
                 {lbl}
@@ -329,15 +386,30 @@ export function AllLibraryView({
         </div>
       </div>
 
-      {/* 完整夸克/苹果筛选条（含年/月切换条与按年按月按日切换） */}
+      {drillHistory.current.length > 0 && (
+        <div className="library-breadcrumb">
+          <button type="button" className="btn" onClick={goBack}>返回上一级</button>
+          <span>{filter.day !== 'all' && filter.day || filter.yearMonth !== 'all' && filter.yearMonth || filter.year}</span>
+        </div>
+      )}
       <GalleryFilterBar
         facets={facets}
         filter={filter}
-        onChangeFilter={onChangeFilter}
+        onChangeFilter={(next) => {
+          drillHistory.current = [];
+          onChangeFilter(next.year !== filter.year || next.yearMonth !== filter.yearMonth ? { ...next, day: 'all' } : next);
+        }}
         thumbSize={thumbSize}
         onThumbSizeChange={setThumbSize}
         granularity={granularity}
-        onGranularityChange={setGranularity}
+        onGranularityChange={(scale) => {
+          if (scale === granularity) return;
+          drillHistory.current = [];
+          setGranularity(scale);
+          onChangeFilter({ ...filter, year: 'all', yearMonth: 'all', day: 'all' });
+        }}
+        originalRatio={originalRatio}
+        onOriginalRatioChange={setOriginalRatio}
       />
 
       {/* 标签快速筛选项（涵盖常用及预设标签） */}
@@ -431,6 +503,13 @@ export function AllLibraryView({
 
           {selectedIds.length > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              {scopeTab === 'junk_suspected' && (
+                <>
+                  <button type="button" className="btn" onClick={() => void onBatchTriage(selectedIds, 'normal').then(() => setSelectedIds([]))}>恢复为正常照片</button>
+                  <button type="button" className="btn" onClick={() => void onBatchTriage(selectedIds, 'ignored').then(() => setSelectedIds([]))}>忽略</button>
+                  <button type="button" className="btn" onClick={() => void onBatchTrashJunk(selectedIds)}>移至回收站</button>
+                </>
+              )}
               <button
                 type="button"
                 className="btn"
@@ -606,9 +685,9 @@ export function AllLibraryView({
           <button type="button" className="btn" onClick={() => void loadPages(loadedRef.current < total ? 'next' : 'refresh')}>重试</button>
         </div>
       )}
-      {loading && groups.length === 0 ? (
+      {loading && loadedCount === 0 ? (
         <div className="empty-state">正在加载全库照片...</div>
-      ) : groups.length === 0 ? (
+      ) : loadedCount === 0 ? (
         <div className="empty-state" style={{ background: '#fff', borderRadius: 14, border: '1px solid rgba(0,0,0,0.08)' }}>
           <LayoutGrid size={36} color="#94a3b8" />
           <div style={{ fontWeight: 700, fontSize: 15 }}>没有符合当前筛选条件的内容</div>
@@ -616,7 +695,7 @@ export function AllLibraryView({
             type="button"
             className="btn btn-primary"
             onClick={() => {
-              setScopeTab('all');
+              onChangeScope('all');
               onChangeFilter(EMPTY_GALLERY_FILTER);
             }}
           >
@@ -625,14 +704,29 @@ export function AllLibraryView({
         </div>
       ) : (
         <>
-          <VirtualPhotoGrid
-            groups={groups}
-            thumbSize={thumbSize}
-            scrollRoot={scrollRootRef}
-            selected={selectedSet}
-            onToggle={toggleAsset}
-            onOpen={onOpenAsset}
-          />
+          {isSummary ? (
+            <div className="library-period-grid">
+              {summaries.map((period) => (
+                <button type="button" className="library-period" key={period.key}
+                  onClick={() => drill(period.key, granularity)}>
+                  <img src={buildThumbUrl(period.cover_id)} alt="" loading="lazy" decoding="async" />
+                  <span><b>{period.label}</b><small>{period.count} 项</small></span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <VirtualPhotoGrid
+              groups={groups}
+              thumbSize={thumbSize}
+              originalRatio={originalRatio}
+              showHeadings={granularity === 'day'}
+              onOpenGroup={granularity === 'day' ? (key) => drill(key, 'day') : undefined}
+              scrollRoot={scrollRootRef}
+              selected={selectedSet}
+              onToggle={toggleAsset}
+              onOpen={onOpenAsset}
+            />
+          )}
 
           <div
             ref={loadMoreRef}
@@ -670,7 +764,7 @@ export function AllLibraryView({
                 </button>
               </>
             ) : (
-              <span>已展示完整图库全部 {total} 项</span>
+              <span>已加载全部 {total} 项</span>
             )}
           </div>
         </>

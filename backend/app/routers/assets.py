@@ -66,6 +66,9 @@ def query_assets_shared(
     date_to: str | None = None,
     q: str | None = None,
     asset_ids_filter: list[str] | None = None,
+    semantic_ids: list[str] | None = None,
+    ids_only: bool = False,
+    summary_granularity: str | None = None,
     limit: int = 120,
     offset: int = 0,
 ) -> tuple[int, list[dict[str, Any]]]:
@@ -197,25 +200,47 @@ def query_assets_shared(
 
     if q and q.strip():
         fts_query = build_fts_match_query(q)
+        like_val = f"%{q.strip()}%"
+        text_conditions = ["a.file_name LIKE ?", "a.current_path LIKE ?"]
+        params.extend([like_val, like_val])
         if fts_query:
-            where.append(
-                """
-                (
-                    a.id IN (SELECT asset_id FROM assets_fts WHERE assets_fts MATCH ?)
-                    OR a.file_name LIKE ?
-                    OR a.current_path LIKE ?
-                )
-                """
-            )
-            like_val = f"%{q.strip()}%"
-            params.extend([fts_query, like_val, like_val])
-        else:
-            like_val = f"%{q.strip()}%"
-            where.append("(a.file_name LIKE ? OR a.current_path LIKE ?)")
-            params.extend([like_val, like_val])
+            text_conditions.append("a.id IN (SELECT asset_id FROM assets_fts WHERE assets_fts MATCH ?)")
+            params.append(fts_query)
+        if semantic_ids:
+            text_conditions.append(f"a.id IN ({','.join('?' for _ in semantic_ids)})")
+            params.extend(semantic_ids)
+        where.append("(" + " OR ".join(text_conditions) + ")")
 
     join_sql = "\n".join(joins)
     where_sql = " AND ".join(where)
+
+    if ids_only:
+        rows = conn.execute(f"SELECT DISTINCT a.id FROM assets a {join_sql} WHERE {where_sql}", params).fetchall()
+        return len(rows), [{"id": row["id"]} for row in rows]
+
+    if summary_granularity is not None:
+        period_length = 4 if summary_granularity == "year" else 7
+        results = conn.execute(
+            f"""
+            WITH matching AS (
+                SELECT DISTINCT a.id, a.created_at, COALESCE(a.captured_at, a.file_mtime) AS sort_time
+                FROM assets a {join_sql} WHERE {where_sql}
+            ), ranked AS (
+                SELECT id, substr(sort_time, 1, ?) AS period,
+                    COUNT(*) OVER (PARTITION BY substr(sort_time, 1, ?)) AS asset_count,
+                    ROW_NUMBER() OVER (PARTITION BY substr(sort_time, 1, ?)
+                        ORDER BY sort_time DESC, created_at DESC, id DESC) AS position
+                FROM matching
+            )
+            SELECT period, asset_count, id AS cover_id, COUNT(*) OVER () AS total
+            FROM ranked WHERE position = 1 ORDER BY period DESC LIMIT ? OFFSET ?
+            """,
+            [*params, period_length, period_length, period_length, limit, offset],
+        ).fetchall()
+        return (results[0]["total"] if results else 0), [
+            {"key": row["period"], "label": row["period"], "count": row["asset_count"], "cover_id": row["cover_id"]}
+            for row in results
+        ]
 
     total_row = conn.execute(
         f"SELECT COUNT(DISTINCT a.id) AS total FROM assets a {join_sql} WHERE {where_sql}",
@@ -227,7 +252,7 @@ def query_assets_shared(
         f"""
         SELECT DISTINCT
             a.id, a.source_id, a.media_type, a.file_name, a.extension, a.current_path,
-            a.file_size, a.blur_score, a.width, a.height, a.captured_at, a.triage_status,
+            a.file_size, a.blur_score, a.width, a.height, a.captured_at, a.file_mtime, a.triage_status,
             a.junk_reason, a.primary_node_id, a.primary_confidence,
             a.classification_reason, a.preview_status,
             COALESCE(a.is_locked, 0) AS is_locked,
@@ -270,6 +295,7 @@ def query_assets_shared(
             "width": r["width"],
             "height": r["height"],
             "captured_at": r["captured_at"],
+            "file_mtime": r["file_mtime"],
             "triage_status": r["triage_status"],
             "junk_reason": r["junk_reason"],
             "primary_node_id": r["primary_node_id"],
@@ -294,6 +320,21 @@ def query_assets_shared(
         for r in rows
     ]
     return total, items
+
+
+def photo_search_candidates(conn: sqlite3.Connection, request: Request, query: str | None, scope: dict) -> dict[str, float]:
+    text = (query or "").strip()
+    if not text or text.isdigit() or len(text.split()) > 1:
+        return {}
+    manager = getattr(request.app.state, "ai_manager", None)
+    index = getattr(request.app.state, "vector_index", None)
+    if manager is None or index is None or not index.count:
+        return {}
+    vector = manager.clip_engine.encode_text(text)
+    if vector is None:
+        return {}
+    _, eligible = query_assets_shared(conn, **scope, ids_only=True)
+    return dict(index.search(vector, top_k=600, allowed_ids={item["id"] for item in eligible}))
 
 
 def _parse_csv(raw: str | None) -> list[str] | None:
@@ -374,7 +415,7 @@ def _format_day_label(key: str) -> str:
 def get_timeline(
     request: Request,
     triage_status: str | None = Query(default="normal"),
-    granularity: str = Query(default="month", pattern="^(year|month|day)$"),
+    granularity: str = Query(default="month", pattern="^(year|month|day|all)$"),
     node_id: str | None = None,
     source_id: str | None = None,
     device: str | None = None,
@@ -388,13 +429,13 @@ def get_timeline(
     day: str | None = None,
     locked_only: bool | None = None,
     q: str | None = None,
+    summary: bool = False,
     limit: int = Query(default=300, ge=1, le=600),
     offset: int = Query(default=0, ge=0),
 ) -> dict:
     settings = request.app.state.settings
     with get_db_connection(settings.db_path) as conn:
-        total, items = query_assets_shared(
-            conn,
+        scope = dict(
             node_id=node_id,
             source_id=source_id,
             device=device,
@@ -408,10 +449,15 @@ def get_timeline(
             day=day,
             locked_only=locked_only,
             triage_status=triage_status,
-            q=q,
-            limit=limit,
-            offset=offset,
         )
+        scores = photo_search_candidates(conn, request, q, scope)
+        summary_kind = granularity if summary and granularity in {"year", "month"} else None
+        total, items = query_assets_shared(
+            conn, **scope, q=q, semantic_ids=list(scores), summary_granularity=summary_kind,
+            limit=limit, offset=offset,
+        )
+        if summary_kind:
+            return {"total": total, "years": [], "groups": [], "summaries": items}
         year_rows = conn.execute(
             """
             SELECT DISTINCT substr(COALESCE(captured_at, file_mtime), 1, 4) AS y
@@ -424,8 +470,10 @@ def get_timeline(
     years = [r["y"] for r in year_rows if r["y"] and r["y"].isdigit()]
     groups_map: dict[str, dict[str, Any]] = {}
     for item in items:
-        ts = item.get("captured_at") or ""
-        if granularity == "year":
+        ts = item.get("captured_at") or item.get("file_mtime") or ""
+        if granularity == "all":
+            key, label = "all", "全部照片"
+        elif granularity == "year":
             key = ts[:4] if len(ts) >= 4 else "未知时间"
             label = f"{key} 年" if len(key) == 4 and key.isdigit() else key
         elif granularity == "day":

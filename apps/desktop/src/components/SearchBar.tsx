@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import {
+  PanelLeft,
   Brain,
   FolderPlus,
   RefreshCw,
@@ -13,6 +14,8 @@ import type { ActiveView, AiStatus, ScanStatus, UpdateCheckResult } from '../typ
 
 interface SearchBarProps {
   activeView: ActiveView;
+  sidebarCollapsed: boolean;
+  onToggleSidebar: () => void;
   query: string;
   onQueryChange: (q: string) => void;
   triageFilter: 'all' | 'normal' | 'junk_suspected';
@@ -35,7 +38,7 @@ interface SearchBarProps {
 const VIEW_HEADERS: Record<ActiveView, { title: string; subtitle: string; searchPlaceholder?: string }> = {
   home: { title: '图库总览', subtitle: '本地隐私 · 智能归档 · 安全可撤销' },
   library: {
-    title: '全部图库',
+    title: '图库',
     subtitle: '全量内容总览与多维筛选',
     searchPlaceholder: '搜索全部图库：自然语言、标签、文件名、地级市或人物...',
   },
@@ -43,11 +46,6 @@ const VIEW_HEADERS: Record<ActiveView, { title: string; subtitle: string; search
     title: '分类脑图',
     subtitle: '动态目录树',
     searchPlaceholder: '搜索分类节点、自然语言场景（如 海边日落）、图内文字或城市...',
-  },
-  timeline: {
-    title: '智能时间线',
-    subtitle: '多维找图',
-    searchPlaceholder: '超级找图：自然语言描述（如 海边日落）、图内文字、人物姓名、地级市...',
   },
   albums: {
     title: '图集分类',
@@ -76,6 +74,8 @@ const VIEW_HEADERS: Record<ActiveView, { title: string; subtitle: string; search
 
 export function SearchBar({
   activeView,
+  sidebarCollapsed,
+  onToggleSidebar,
   query,
   onQueryChange,
   triageFilter,
@@ -102,7 +102,7 @@ export function SearchBar({
   const hasNewUpdate = Boolean(updateResult?.has_newer_version && !updateResult?.is_ignored);
   const meta = VIEW_HEADERS[activeView];
   const supportsSearch = Boolean(meta.searchPlaceholder);
-  const supportsTriage = activeView === 'mindmap' || activeView === 'timeline';
+  const supportsTriage = activeView === 'mindmap';
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -120,6 +120,10 @@ export function SearchBar({
 
   return (
     <header className="topbar">
+      <button type="button" className="btn sidebar-toggle" onClick={onToggleSidebar}
+        aria-expanded={!sidebarCollapsed} aria-controls="main-sidebar" aria-label={sidebarCollapsed ? '展开导航' : '折叠导航'}>
+        <PanelLeft size={18} />
+      </button>
       {supportsSearch ? (
         <div className="search-wrap">
           <Search size={15} className="search-icon" />

@@ -1,0 +1,108 @@
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.config.settings import Settings
+from app.db.fts_sync import sync_asset_fts
+from app.db.session import get_db_connection
+from app.main import create_app
+from app.plugins.photo import vlm_optional
+
+
+def add_photo(conn, root, asset_id, source, when, city, latitude, longitude, words, fingerprint):
+    path = root / f"{asset_id}.jpg"
+    conn.execute(
+        """
+        INSERT INTO assets(id,source_id,media_type,file_name,extension,original_path,current_path,
+            file_size,sha256,perceptual_hash,captured_at,file_mtime,blur_score)
+        VALUES (?, ?, 'photo', ?, 'jpg', ?, ?, 100, ?, ?, ?, ?, 50)
+        """,
+        (asset_id, source, path.name, str(path), str(path), asset_id, fingerprint, when, when),
+    )
+    conn.execute(
+        "INSERT INTO photo_details(asset_id,city,latitude,longitude,ocr_text) VALUES (?, ?, ?, ?, ?)",
+        (asset_id, city, latitude, longitude, words),
+    )
+    sync_asset_fts(conn, asset_id)
+
+
+class CatVectors:
+    count = 3
+
+    def search(self, vector, *, top_k, allowed_ids):
+        assert vector == [1.0]
+        return [(asset, 0.99) for asset in ("locked-cat", "burst-a", "cat") if asset in allowed_ids]
+
+
+def test_shared_gallery_search_map_and_burst_album(tmp_path: Path, monkeypatch) -> None:
+    settings = Settings(data_dir=tmp_path / "data")
+    app = create_app(custom_settings=settings)
+    with TestClient(app) as client:
+        with get_db_connection(settings.db_path) as conn, conn:
+            conn.execute("INSERT INTO media_sources(id,path,label) VALUES ('first', ?, '内置盘')", (str(tmp_path / "first"),))
+            conn.execute("INSERT INTO media_sources(id,path,label,is_locked) VALUES ('second', ?, '移动盘',1)", (str(tmp_path / "second"),))
+            add_photo(conn, tmp_path, "burst-a", "first", "2026-10-05T10:00:00", "杭州", 30.25, 120.15, "西湖 发票", "0000000000000000")
+            add_photo(conn, tmp_path, "burst-b", "second", "2026-10-05T10:00:01", "杭州", 30.26, 120.16, "西湖", "0000000000000001")
+            add_photo(conn, tmp_path, "cat", "first", "2026-04-07T10:00:00", None, None, None, None, "ffffffffffffffff")
+            add_photo(conn, tmp_path, "locked-cat", "second", "2025-04-08T10:00:00", "上海", 31.22, 121.45, None, "9999999999999999")
+            conn.execute("INSERT INTO asset_tags(id,asset_id,dimension,tag_value,source) VALUES ('cat-tag','cat','life','宠物','manual')")
+            sync_asset_fts(conn, "cat")
+
+        app.state.vector_index = CatVectors()
+        monkeypatch.setattr(app.state.ai_manager.clip_engine, "encode_text", lambda text: [1.0] if text == "小猫" else None)
+        years = client.get("/api/timeline", params={"granularity": "year", "summary": "true"}).json()
+        assert [s["count"] for s in years["summaries"]] == [3, 1]
+        assert years["summaries"][0]["cover_id"] == "burst-b"
+        months = client.get("/api/timeline", params={"granularity": "month", "summary": "true", "year": "2026"}).json()
+        assert [s["key"] for s in months["summaries"]] == ["2026-10", "2026-04"]
+        day = client.get("/api/timeline", params={"granularity": "all", "day": "2026-10-05"}).json()
+        assert [item["id"] for item in day["groups"][0]["items"]] == ["burst-b", "burst-a"]
+        assert client.post("/api/search", json={"query": "杭州 西湖"}).json()["total"] == 2
+        assert client.post("/api/search", json={"query": "发票"}).json()["items"][0]["id"] == "burst-a"
+        cat = client.post("/api/search", json={
+            "query": "小猫", "source_id": "first", "year": "2026", "tags": ["宠物"], "locked_only": False,
+        }).json()
+        assert [item["id"] for item in cat["items"]] == ["cat"]
+        assert cat["items"][0]["semantic_score"] == 0.99
+        filtered = client.get("/api/timeline", params={"q": "小猫", "source_id": "first", "tags": "宠物"}).json()
+        assert filtered["total"] == 1
+
+        map_response = client.get("/api/places/map", params={"step": 1, "city": "杭州"})
+        assert map_response.status_code == 200
+        cell = map_response.json()["clusters"][0]
+        assert cell["count"] == 2
+        photos = client.get("/api/places/map/photos", params={
+            "row": int(cell["row"]), "column": int(cell["column"]), "step": 1, "city": "杭州", "limit": 1, "offset": 1,
+        }).json()
+        assert photos["total"] == 2 and photos["items"][0]["id"] == "burst-a"
+
+        group = next(group for group in client.get("/api/dedup/groups").json()["similar_groups"]
+                     if group["similarity_level"] == "high_burst")
+        body = {"group_id": group["group_id"], "asset_ids": ["burst-a", "burst-b"], "cover_id": "burst-a"}
+        created = client.post("/api/dedup/burst-album", json=body).json()
+        assert created["created"] is True
+        assert client.post("/api/dedup/burst-album", json=body).json()["created"] is False
+        albums = client.get("/api/albums").json()["items"]
+        album = next(album for album in albums if album["id"] == created["album_id"])
+        assert (album["cover_asset_id"], album["asset_count"]) == ("burst-a", 2)
+        assert client.get("/api/assets", params={"album_id": created["album_id"]}).json()["total"] == 2
+
+
+def test_vlm_requires_authorization_for_remote_photo_transfer(tmp_path: Path, monkeypatch) -> None:
+    photo = tmp_path / "sample.jpg"
+    sent = []
+    monkeypatch.setattr(vlm_optional, "_encode_image_b64", lambda path: "synthetic-image")
+
+    def fake_send(**kwargs):
+        sent.append(kwargs["base_url"])
+        return '{"category":"生活","subcategory":"宠物","tags":["小猫"]}'
+
+    monkeypatch.setattr(vlm_optional, "_send_multimodal_request", fake_send)
+    remote = {"enabled": True, "base_url": "https://example.invalid/v1"}
+    assert vlm_optional.refine_with_vlm(image_path=photo, vlm_config=remote, candidate_categories=[]) is None
+    assert not sent
+    local = {**remote, "base_url": "http://127.0.0.1:11434"}
+    assert vlm_optional.refine_with_vlm(image_path=photo, vlm_config=local, candidate_categories=[])["tags"] == ["小猫"]
+    assert vlm_optional.refine_with_vlm(image_path=photo, vlm_config={**remote, "allow_cloud": True},
+                                        candidate_categories=[])["tags"] == ["小猫"]
+    assert sent == [local["base_url"], remote["base_url"]]

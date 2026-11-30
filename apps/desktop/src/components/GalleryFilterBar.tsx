@@ -1,3 +1,4 @@
+import type { LibraryScale } from '../types/api';
 import { useState } from 'react';
 import {
   Camera,
@@ -23,9 +24,11 @@ interface GalleryFilterBarProps {
   filter: GalleryFilterState;
   onChangeFilter: (next: GalleryFilterState) => void;
   thumbSize: number;
+  originalRatio?: boolean;
+  onOriginalRatioChange?: (enabled: boolean) => void;
   onThumbSizeChange: (size: number) => void;
-  granularity?: 'year' | 'month' | 'day';
-  onGranularityChange?: (g: 'year' | 'month' | 'day') => void;
+  granularity?: LibraryScale;
+  onGranularityChange?: (g: LibraryScale) => void;
 }
 
 export const EMPTY_GALLERY_FILTER: GalleryFilterState = {
@@ -38,6 +41,7 @@ export const EMPTY_GALLERY_FILTER: GalleryFilterState = {
   tags: [],
   year: 'all',
   yearMonth: 'all',
+  day: 'all',
 };
 
 const MEDIA_ICONS: Record<string, typeof ImageIcon> = {
@@ -55,6 +59,8 @@ export function GalleryFilterBar({
   filter,
   onChangeFilter,
   thumbSize,
+  originalRatio,
+  onOriginalRatioChange,
   onThumbSizeChange,
   granularity,
   onGranularityChange,
@@ -422,13 +428,20 @@ export function GalleryFilterBar({
             <ZoomIn size={13} color="#64748b" />
           </div>
 
+          {onOriginalRatioChange && (
+            <button type="button" className="btn" aria-pressed={originalRatio}
+              onClick={() => onOriginalRatioChange(!originalRatio)}>
+              {originalRatio ? '原始比例' : '正方形'}
+            </button>
+          )}
           {granularity && onGranularityChange && (
             <div className="date-segmented-bar" title="切换按年 / 按月 / 按日的时间分组视图">
               {(
                 [
-                  ['year', '按年'],
-                  ['month', '按月'],
-                  ['day', '按日'],
+                  ['year', '年'],
+                  ['month', '月'],
+                  ['day', '日'],
+                  ['all', '全部'],
                 ] as const
               ).map(([gVal, gLabel]) => (
                 <button

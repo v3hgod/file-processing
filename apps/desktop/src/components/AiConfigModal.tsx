@@ -66,7 +66,9 @@ export function AiConfigModal({ open, onClose, onSaved }: AiConfigModalProps) {
   const [presets, setPresets] = useState<AiProviderPreset[]>([]);
   const [defaultPrompt, setDefaultPrompt] = useState('');
   const [cfg, setCfg] = useState<VlmConfig>({
-    enabled: true,
+    enabled: false,
+    allow_cloud: false,
+    analysis_mode: 'low_confidence',
     preset_id: 'qwen',
     provider: 'openai_compat',
     base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
@@ -88,6 +90,8 @@ export function AiConfigModal({ open, onClose, onSaved }: AiConfigModalProps) {
       setDefaultPrompt(pRes.default_prompt);
       setCfg({
         enabled: cRes.enabled,
+        allow_cloud: cRes.allow_cloud ?? false,
+        analysis_mode: cRes.analysis_mode ?? 'low_confidence',
         preset_id: cRes.preset_id || (cRes.provider === 'ollama' ? 'ollama' : 'qwen'),
         provider: cRes.provider,
         base_url: cRes.base_url,
@@ -111,12 +115,20 @@ export function AiConfigModal({ open, onClose, onSaved }: AiConfigModalProps) {
       preset_id: preset.id,
       provider: preset.protocol,
       base_url: preset.default_base_url,
+      allow_cloud: prev.base_url === preset.default_base_url ? prev.allow_cloud : false,
       model: preset.default_model,
       api_key: prev.preset_id === preset.id ? prev.api_key : '',
     }));
   };
 
+  const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(cfg.base_url.trim());
+  const mayEnable = isLocal || cfg.allow_cloud === true;
+
   const handleOneClickSetupAndTest = async () => {
+    if (!mayEnable) {
+      setTestResult({ ok: false, latency_ms: 0, message: '请先确认是否允许把照片发送到此端点。' });
+      return;
+    }
     const nextCfg: VlmConfig = { ...cfg, enabled: true };
     if (activePreset?.needs_key && !nextCfg.api_key.trim()) {
       setTestResult({
@@ -129,11 +141,13 @@ export function AiConfigModal({ open, onClose, onSaved }: AiConfigModalProps) {
     setTesting(true);
     setTestResult(null);
     try {
-      await api.updateVlmConfig(nextCfg);
-      setCfg(nextCfg);
       const res = await api.testVlmConfig(nextCfg);
       setTestResult(res);
-      onSaved?.(nextCfg);
+      if (res.ok) {
+        await api.updateVlmConfig(nextCfg);
+        setCfg(nextCfg);
+        onSaved?.(nextCfg);
+      }
     } catch (err) {
       setTestResult({ ok: false, latency_ms: 0, message: String(err) });
     } finally {
@@ -142,12 +156,15 @@ export function AiConfigModal({ open, onClose, onSaved }: AiConfigModalProps) {
   };
 
   const handleSaveOnly = async (enabledState: boolean) => {
+    if (enabledState && !mayEnable) return;
     setSaving(true);
     try {
       const nextCfg = { ...cfg, enabled: enabledState };
       await api.updateVlmConfig(nextCfg);
       onSaved?.(nextCfg);
       onClose();
+    } catch (err) {
+      setTestResult({ ok: false, latency_ms: 0, message: String(err) });
     } finally {
       setSaving(false);
     }
@@ -181,7 +198,7 @@ export function AiConfigModal({ open, onClose, onSaved }: AiConfigModalProps) {
                   fontWeight: 700,
                 }}
               >
-                {cfg.enabled ? 'AI 增强已开启' : '当前仅用本地内置识别'}
+                {cfg.enabled && mayEnable ? 'AI 增强已开启' : '当前仅用本地内置识别'}
               </span>
             </div>
             <div style={{ fontSize: 12.5, color: '#64748b', marginTop: 4 }}>
@@ -409,7 +426,22 @@ export function AiConfigModal({ open, onClose, onSaved }: AiConfigModalProps) {
             {showAdvanced ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
           </button>
 
-          {showAdvanced && (
+          <div className="vlm-authorization">
+          {!isLocal && <label>
+            <input type="checkbox" checked={Boolean(cfg.allow_cloud)}
+              onChange={(event) => setCfg({ ...cfg, allow_cloud: event.target.checked })} />
+            允许识别时将照片发送到当前端点
+          </label>}
+          <label>
+            VLM 分析范围
+            <select value={cfg.analysis_mode ?? 'low_confidence'}
+              onChange={(event) => setCfg({ ...cfg, analysis_mode: event.target.value === 'all' ? 'all' : 'low_confidence' })}>
+              <option value="low_confidence">低置信度照片</option>
+              <option value="all">当前识别范围内的所有照片</option>
+            </select>
+          </label>
+        </div>
+        {showAdvanced && (
             <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10, borderTop: '1px solid #e2e8f0' }}>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                 <span style={{ fontSize: 12, color: '#475569', fontWeight: 600 }}>快捷提示词策略：</span>
@@ -463,7 +495,7 @@ export function AiConfigModal({ open, onClose, onSaved }: AiConfigModalProps) {
                   <span>接口地址（Base URL）</span>
                   <input
                     value={cfg.base_url}
-                    onChange={(e) => setCfg({ ...cfg, base_url: e.target.value })}
+                    onChange={(e) => setCfg({ ...cfg, base_url: e.target.value, allow_cloud: false })}
                     style={{ height: 34, borderRadius: 8, border: '1px solid #cbd5e1', padding: '0 10px', fontSize: 12 }}
                   />
                 </label>
@@ -500,6 +532,7 @@ export function AiConfigModal({ open, onClose, onSaved }: AiConfigModalProps) {
               className="btn btn-primary"
               disabled={saving}
               onClick={() => void handleSaveOnly(true)}
+              aria-disabled={!mayEnable}
             >
               {saving ? '保存中...' : '保存配置并启用'}
             </button>

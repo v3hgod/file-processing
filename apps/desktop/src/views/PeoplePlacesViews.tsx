@@ -1,3 +1,4 @@
+import { PlacesMap } from './PlacesMap';
 import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
@@ -777,6 +778,7 @@ export function PeopleView({
 
 interface PlacesViewProps {
   gpsTotal: number;
+  onOpenAsset: (asset: AssetItem) => void;
   places: PlaceStat[];
   query?: string;
   onFilterByCity: (city: string) => void;
@@ -785,11 +787,14 @@ interface PlacesViewProps {
 
 export function PlacesView({
   gpsTotal,
+  onOpenAsset,
   places,
   query = '',
   onFilterByCity,
   onOpenRenameCity,
 }: PlacesViewProps) {
+  const [mapMode, setMapMode] = useState(true);
+  const [mapCity, setMapCity] = useState('');
   if (places.length === 0) {
     return (
       <div className="empty-state">
@@ -809,21 +814,33 @@ export function PlacesView({
       )
     : places;
 
+  const selectedMapCity = visiblePlaces.length === 1
+    ? visiblePlaces[0].filter_city || visiblePlaces[0].label
+    : visiblePlaces.some((place) => (place.filter_city || place.label) === mapCity) ? mapCity : '';
+
   return (
-    <div className="scroll-view">
-      <div style={{ marginBottom: 16 }}>
-        <h2 style={{ margin: 0, fontSize: 18 }}>
-          地点足迹 · 地级市聚合（含定位照片共 {gpsTotal} 张，{visiblePlaces.length} 个城市）
-        </h2>
-        <div style={{ fontSize: 12.5, color: '#6e6e73', marginTop: 4 }}>
-          国内地点已统一归一至标准中国地级市；点击任意城市卡片，即可跳转时间线浏览该城市全部摄影记忆。
+    <div className="scroll-view places-view">
+      <div className="places-heading">
+        <h2>地点足迹 <small>{gpsTotal} 张含定位照片</small></h2>
+        <div className="date-segmented-bar">
+          <button className="date-seg-btn" type="button" aria-pressed={mapMode} onClick={() => setMapMode(true)}>离线地图</button>
+          <button className="date-seg-btn" type="button" aria-pressed={!mapMode} onClick={() => setMapMode(false)}>地点列表</button>
         </div>
+        {mapMode && visiblePlaces.length > 1 && <select aria-label="地图地点" value={selectedMapCity} onChange={(event) => setMapCity(event.target.value)}>
+          <option value="">全部地点</option>
+          {visiblePlaces.map((place) => {
+            const city = place.filter_city || place.label;
+            return <option key={city} value={city}>{city}</option>;
+          })}
+        </select>}
       </div>
 
       {visiblePlaces.length === 0 ? (
         <div className="empty-state" style={{ height: 220 }}>
           <div style={{ fontWeight: 600 }}>未找到匹配“{query}”的地级市足迹</div>
         </div>
+      ) : mapMode ? (
+        <PlacesMap key={selectedMapCity} city={selectedMapCity} onOpen={onOpenAsset} />
       ) : (
         <div className="cards-grid">
           {visiblePlaces.map((place) => (

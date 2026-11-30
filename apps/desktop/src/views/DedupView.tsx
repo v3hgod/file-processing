@@ -48,6 +48,7 @@ export function DedupView({ refreshTrigger, onChanged }: DedupViewProps) {
   const [selectedRecoverIds, setSelectedRecoverIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [cleaning, setCleaning] = useState(false);
+  const [burstMessage, setBurstMessage] = useState('');
   const [confirmPermanent, setConfirmPermanent] = useState(false);
   const [keepOverrides, setKeepOverrides] = useState<Record<string, string>>({});
   const [resultBanner, setResultBanner] = useState<{
@@ -123,7 +124,7 @@ export function DedupView({ refreshTrigger, onChanged }: DedupViewProps) {
     try {
       const res = await api.autoCleanDedup({
         scope: settings.auto_scope,
-        delete_mode: settings.delete_mode,
+        delete_mode: 'trash',
         selected_deletes: toDelete,
         max_hamming: 6,
       });
@@ -140,6 +141,19 @@ export function DedupView({ refreshTrigger, onChanged }: DedupViewProps) {
     }
   };
 
+  const saveBurst = async (group: DuplicateGroup, coverId: string) => {
+    setCleaning(true);
+    try {
+      const result = await api.createBurstAlbum(group.group_id, group.items.map((item) => item.id), coverId);
+      setBurstMessage(result.created ? '已在图集中创建连拍相册，保留每张原图。' : '这组连拍已在图集中。');
+      await onChanged();
+    } catch (error) {
+      setBurstMessage(String(error));
+    } finally {
+      setCleaning(false);
+    }
+  };
+
   const exactGroups = data?.exact_groups ?? [];
   const similarGroups = data?.similar_groups ?? [];
   const shownGroups =
@@ -151,6 +165,7 @@ export function DedupView({ refreshTrigger, onChanged }: DedupViewProps) {
 
   return (
     <div className="scroll-view" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {burstMessage && <div role="status" className="scan-banner">{burstMessage}</div>}
       {/* 一键自动化去重控制面板 */}
       <section
         style={{
@@ -592,6 +607,13 @@ export function DedupView({ refreshTrigger, onChanged }: DedupViewProps) {
                   </div>
 
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    {group.similarity_level === 'high_burst' && (
+                      <button type="button" className="btn" disabled={cleaning}
+                        title="将整组添加到图集，以选中的照片作为封面"
+                        onClick={() => void saveBurst(group, keepId)}>
+                        合为连拍图集
+                      </button>
+                    )}
                     {group.items.some((i) => i.triage_status !== 'normal') && (
                       <button
                         type="button"
@@ -631,7 +653,7 @@ export function DedupView({ refreshTrigger, onChanged }: DedupViewProps) {
                       onClick={() => void handleCleanSingleGroup(group)}
                     >
                       <Trash2 size={14} />
-                      清理本组 {group.items.length - 1} 张副本
+                      移至回收站 · {group.items.length - 1} 张副本
                     </button>
                   </div>
                 </div>

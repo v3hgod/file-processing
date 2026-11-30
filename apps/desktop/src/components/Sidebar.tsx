@@ -1,5 +1,4 @@
 import {
-  Calendar,
   Eraser,
   Eye,
   EyeOff,
@@ -23,6 +22,7 @@ import { AUTHOR_WECHAT_ID, AUTHOR_WECHAT_NICKNAME } from './DonateModal';
 
 interface SidebarProps {
   activeView: ActiveView;
+  collapsed: boolean;
   onSelectView: (view: ActiveView) => void;
   sources: MediaSource[];
   onToggleWatchSource: (id: string, nextWatch: boolean) => void;
@@ -49,6 +49,7 @@ interface NavItemConfig {
 
 export function Sidebar({
   activeView,
+  collapsed,
   onSelectView,
   sources,
   onToggleWatchSource,
@@ -69,9 +70,8 @@ export function Sidebar({
       title: '核心工作区',
       items: [
         { id: 'home', label: '首页概览', icon: Home, count: '概览' },
-        { id: 'library', label: '全部图库', icon: LayoutGrid, count: totalPhotos },
+        { id: 'library', label: '图库', icon: LayoutGrid, count: totalPhotos },
         { id: 'mindmap', label: '分类脑图', icon: GitFork, count: totalPhotos },
-        { id: 'timeline', label: '时间线', icon: Calendar, count: totalPhotos },
       ],
     },
     {
@@ -95,7 +95,7 @@ export function Sidebar({
         },
         {
           id: 'organize',
-          label: '整理审核台',
+          label: '整理工作台',
           icon: FolderCheck,
           count: pendingProposalsCount,
           amber: pendingProposalsCount > 0,
@@ -107,7 +107,7 @@ export function Sidebar({
   const watchingCount = sources.filter((s) => s.watch_enabled).length;
 
   return (
-    <aside className="sidebar">
+    <aside id="main-sidebar" className="sidebar" hidden={collapsed}>
       <div className="brand-block">
         <div className="brand-box">
           <div className="brand-badge">

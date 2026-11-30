@@ -25,13 +25,12 @@ import type {
   SystemOverview,
   TagDefinition,
   TaxonomyNode,
-  TimelineGroup,
   UpdateCheckResult,
   UpdateDownloadState,
   UserPreferences,
 } from './types/api';
 import { AlbumsView } from './views/AlbumsView';
-import { AllLibraryView, type LibraryPreviewNavigation } from './views/AllLibraryView';
+import { AllLibraryView, type LibraryPreviewNavigation, type LibraryScope } from './views/AllLibraryView';
 import { DedupView } from './views/DedupView';
 import { HomeView } from './views/HomeView';
 import { MindMapView } from './views/MindMapView';
@@ -39,7 +38,6 @@ import { OrganizeView } from './views/OrganizeView';
 import { PeopleView, PlacesView } from './views/PeoplePlacesViews';
 import { SettingsView } from './views/SettingsView';
 import { TagsView } from './views/TagsView';
-import { TimelineView } from './views/TimelineView';
 
 interface RenameModalState {
   open: boolean;
@@ -157,8 +155,6 @@ export function App() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>('domain_photo');
 
   const [nodeAssets, setNodeAssets] = useState<AssetItem[]>([]);
-  const [timelineGroups, setTimelineGroups] = useState<TimelineGroup[]>([]);
-  const [timelineTotal, setTimelineTotal] = useState(0);
 
   const [albums, setAlbums] = useState<AlbumItem[]>([]);
   const [selectedAlbumId, setSelectedAlbumId] = useState<string | null>(null);
@@ -175,8 +171,6 @@ export function App() {
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [dedupRefreshTrigger, setDedupRefreshTrigger] = useState(0);
   const [galleryFacets, setGalleryFacets] = useState<GalleryFacets | null>(null);
-  const [timelineFilter, setTimelineFilter] = useState<GalleryFilterState>(EMPTY_GALLERY_FILTER);
-  const [timelineGranularity, setTimelineGranularity] = useState<'year' | 'month' | 'day'>('month');
 
   // 弹窗与扩展能力状态
   const [donateModalOpen, setDonateModalOpen] = useState(false);
@@ -199,6 +193,8 @@ export function App() {
   const [albumThemes, setAlbumThemes] = useState<AlbumThemeItem[]>([]);
   const [tagCategories, setTagCategories] = useState<string[]>([]);
   const [tagCatalog, setTagCatalog] = useState<TagDefinition[]>([]);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [libraryScope, setLibraryScope] = useState<LibraryScope>('all');
   const [libraryFilter, setLibraryFilter] = useState<GalleryFilterState>(EMPTY_GALLERY_FILTER);
   const [libraryRefreshToken, setLibraryRefreshToken] = useState(0);
   const [helpTriageOpen, setHelpTriageOpen] = useState(false);
@@ -208,6 +204,22 @@ export function App() {
   } | null>(null);
 
   const [activeAsset, setActiveAsset] = useState<AssetItem | null>(null);
+  const focusBeforePreview = useRef<HTMLElement | null>(null);
+  const closePhoto = useCallback(() => {
+    setActiveAsset(null);
+    const previous = focusBeforePreview.current;
+    focusBeforePreview.current = null;
+    requestAnimationFrame(() => {
+      if (previous?.isConnected) previous.focus();
+    });
+  }, []);
+  const openPhoto = useCallback((asset: AssetItem | null) => {
+    if (!asset) return closePhoto();
+    if (!focusBeforePreview.current && document.activeElement instanceof HTMLElement) {
+      focusBeforePreview.current = document.activeElement;
+    }
+    setActiveAsset(asset);
+  }, [closePhoto]);
   const [libraryPreview, setLibraryPreview] = useState<LibraryPreviewNavigation | null>(null);
   const [manualFolderModal, setManualFolderModal] = useState(false);
   const [manualFolderPath, setManualFolderPath] = useState('');
@@ -268,37 +280,11 @@ export function App() {
 
   const refreshAssets = useCallback(async () => {
     const trimmed = query.trim();
-    const [nodeRes, tlRes] = await Promise.all([
-      trimmed
-        ? api.search({
-            query: trimmed,
-            node_id: selectedNodeId ?? undefined,
-            triage_status: triageFilter,
-          })
-        : api.listAssets({
-            node_id: selectedNodeId ?? undefined,
-            triage_status: triageFilter,
-            limit: 240,
-          }),
-      api.getTimeline({
-        triageStatus: triageFilter,
-        granularity: timelineGranularity,
-        q: trimmed,
-        sourceId: timelineFilter.sourceId || undefined,
-        device: timelineFilter.device || undefined,
-        mediaKind: timelineFilter.mediaKind,
-        personIds: timelineFilter.personIds,
-        cities: timelineFilter.cities,
-        themes: timelineFilter.themes,
-        tags: timelineFilter.tags,
-        year: timelineFilter.year,
-        yearMonth: timelineFilter.yearMonth,
-      }),
-    ]);
+    const nodeRes = trimmed
+      ? await api.search({ query: trimmed, node_id: selectedNodeId ?? undefined, triage_status: triageFilter })
+      : await api.listAssets({ node_id: selectedNodeId ?? undefined, triage_status: triageFilter, limit: 240 });
     setNodeAssets(nodeRes.items);
-    setTimelineGroups(tlRes.groups);
-    setTimelineTotal(tlRes.total);
-  }, [selectedNodeId, triageFilter, query, timelineGranularity, timelineFilter]);
+  }, [selectedNodeId, triageFilter, query]);
 
   const refreshCoreRef = useRef(refreshCore);
   refreshCoreRef.current = refreshCore;
@@ -549,36 +535,20 @@ export function App() {
       });
       return;
     }
-    const activeCtxFilter =
-      activeView === 'timeline'
-        ? timelineFilter
-        : activeView === 'library'
-          ? libraryFilter
-          : null;
-    if (activeCtxFilter?.personIds.length === 1) {
-      const pid = activeCtxFilter.personIds[0];
-      const person = people.find((p) => p.id === pid);
-      const label = person?.name || person?.display_label || '筛选人物';
-      setRenameState({
-        open: true,
-        personId: pid,
-        scopeLabel: `人像筛选「${label}」`,
-      });
-      return;
-    }
-    if (activeCtxFilter?.cities.length === 1) {
-      const city = activeCtxFilter.cities[0];
-      setRenameState({
-        open: true,
-        city,
-        scopeLabel: `地点足迹「${city}」`,
-      });
+    const activeCtxFilter = activeView === 'library' ? libraryFilter : null;
+    if (activeCtxFilter && (query.trim() || libraryScope !== 'all' || activeCtxFilter.sourceId
+      || activeCtxFilter.device || activeCtxFilter.mediaKind !== 'all'
+      || activeCtxFilter.personIds.length || activeCtxFilter.cities.length
+      || activeCtxFilter.themes.length || activeCtxFilter.tags?.length || activeCtxFilter.year !== 'all'
+      || (activeCtxFilter.yearMonth && activeCtxFilter.yearMonth !== 'all')
+      || (activeCtxFilter.day && activeCtxFilter.day !== 'all'))) {
+      setSidecarBanner('请先在图库中勾选要重命名的照片，再从批量工具栏打开重命名预览。');
       return;
     }
     setRenameState({
       open: true,
       nodeId: 'domain_photo',
-      scopeLabel: `全部已扫描照片 (${timelineTotal} 张)`,
+      scopeLabel: `全部已扫描照片 (${(overview?.total_photos ?? 0)} 张)`,
     });
   };
   const openRenameRef = useRef(handleOpenGlobalRename);
@@ -587,12 +557,13 @@ export function App() {
   const appVersion = overview?.version || '0.2.1';
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-sidebar-collapsed={sidebarCollapsed}>
       <Sidebar
+        collapsed={sidebarCollapsed}
         activeView={activeView}
         onSelectView={(view) => {
           if (view !== activeView) {
-            setActiveAsset(null);
+            closePhoto();
             setLibraryPreview(null);
           }
           setActiveView(view);
@@ -615,7 +586,7 @@ export function App() {
           await api.deleteSource(id);
           await refreshCore();
         }}
-        totalPhotos={overview?.total_photos ?? timelineTotal}
+        totalPhotos={overview?.total_photos ?? 0}
         albumsCount={albums.length}
         peopleCount={people.length}
         gpsTotal={placesStats.gps_total}
@@ -628,6 +599,8 @@ export function App() {
 
       <main className="main-area">
         <SearchBar
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={() => setSidebarCollapsed((collapsed) => !collapsed)}
           activeView={activeView}
           query={query}
           onQueryChange={setQuery}
@@ -717,6 +690,10 @@ export function App() {
               facets={galleryFacets}
               filter={libraryFilter}
               onChangeFilter={setLibraryFilter}
+              scopeTab={libraryScope}
+              onChangeScope={setLibraryScope}
+              onBatchTriage={handleBatchTriage}
+              onBatchTrashJunk={handleBatchTrashJunk}
               treeRoots={treeRoots}
               albums={albums}
               people={people}
@@ -743,7 +720,7 @@ export function App() {
               onRefreshLibrary={async () => {
                 await Promise.all([refreshCore(), refreshAssets()]);
               }}
-              onOpenAsset={setActiveAsset}
+              onOpenAsset={openPhoto}
               previewAssetId={activeAsset?.id}
               onPreviewNavigation={setLibraryPreview}
             />
@@ -786,34 +763,7 @@ export function App() {
                   scopeLabel,
                 });
               }}
-              onOpenAsset={setActiveAsset}
-            />
-          )}
-
-          {activeView === 'timeline' && (
-            <TimelineView
-              groups={timelineGroups}
-              facets={galleryFacets}
-              filter={timelineFilter}
-              onChangeFilter={setTimelineFilter}
-              granularity={timelineGranularity}
-              onGranularityChange={setTimelineGranularity}
-              triageFilter={triageFilter}
-              treeRoots={treeRoots}
-              onBatchAssignNode={async (assetIds, nodeId) => {
-                await api.batchAssignNode(assetIds, nodeId);
-                await Promise.all([refreshCore(), refreshAssets()]);
-              }}
-              onBatchTriage={handleBatchTriage}
-              onBatchTrashJunk={handleBatchTrashJunk}
-              onOpenRenameForAssets={(assetIds, scopeLabel) => {
-                setRenameState({
-                  open: true,
-                  assetIds,
-                  scopeLabel,
-                });
-              }}
-              onOpenAsset={setActiveAsset}
+              onOpenAsset={openPhoto}
             />
           )}
 
@@ -875,7 +825,7 @@ export function App() {
                   setAlbumAssets(r.items);
                 }
               }}
-              onOpenAsset={setActiveAsset}
+              onOpenAsset={openPhoto}
             />
           )}
 
@@ -935,18 +885,20 @@ export function App() {
                   setPersonAssets(pplRes.items);
                 }
               }}
-              onOpenAsset={setActiveAsset}
+              onOpenAsset={openPhoto}
             />
           )}
 
           {activeView === 'places' && (
             <PlacesView
+              onOpenAsset={openPhoto}
               gpsTotal={placesStats.gps_total}
               places={placesStats.places}
               query={query}
               onFilterByCity={(city) => {
-                setTimelineFilter({ ...EMPTY_GALLERY_FILTER, cities: [city] });
-                setActiveView('timeline');
+                setLibraryFilter({ ...EMPTY_GALLERY_FILTER, cities: [city] });
+                setLibraryScope('all');
+                setActiveView('library');
               }}
               onOpenRenameCity={(city, count) => {
                 setRenameState({
@@ -969,6 +921,13 @@ export function App() {
 
           {activeView === 'organize' && (
             <OrganizeView
+              onOpenClassification={() => setActiveView('mindmap')}
+              onOpenRename={handleOpenGlobalRename}
+              onOpenDedup={() => setActiveView('dedup')}
+              onOpenScopedOrganize={() => {
+                setOrganizeModalOpts({ tab: 'organize', scopeType: 'all', scopeId: '' });
+                setQuickOrganizeOpen(true);
+              }}
               treeRoots={treeRoots}
               onRefreshLibrary={async () => {
                 await Promise.all([refreshCore(), refreshAssets()]);
@@ -999,6 +958,7 @@ export function App() {
 
       <PhotoModal
         key={activeAsset?.id}
+        immersive={activeView === 'library' || activeView === 'places'}
         asset={activeAsset}
         previous={activeView === 'library' && libraryPreview?.assetId === activeAsset?.id ? libraryPreview?.previous : undefined}
         next={activeView === 'library' && libraryPreview?.assetId === activeAsset?.id ? libraryPreview?.next : undefined}
@@ -1007,7 +967,7 @@ export function App() {
         tagCatalog={tagCatalog}
         albums={albums}
         people={people}
-        onClose={() => setActiveAsset(null)}
+        onClose={closePhoto}
         onAssignNode={handleAssignNode}
         onUpdatedAsset={async () => {
           await Promise.all([refreshCore(), refreshAssets()]);
@@ -1111,8 +1071,9 @@ export function App() {
         open={helpTriageOpen}
         onClose={() => setHelpTriageOpen(false)}
         onJumpToTriage={() => {
-          setTriageFilter('junk_suspected');
-          setActiveView('timeline');
+          setLibraryFilter(EMPTY_GALLERY_FILTER);
+          setLibraryScope('junk_suspected');
+          setActiveView('library');
         }}
       />
 

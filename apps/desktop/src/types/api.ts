@@ -119,6 +119,8 @@ export interface AiProviderPreset {
 }
 
 export interface VlmConfig {
+  allow_cloud?: boolean;
+  analysis_mode?: 'low_confidence' | 'all';
   enabled: boolean;
   preset_id?: string;
   provider: 'ollama' | 'openai_compat' | 'anthropic';
@@ -141,6 +143,31 @@ export interface TimelineGroup {
   label: string;
   count: number;
   items: AssetItem[];
+}
+
+export type LibraryScale = 'year' | 'month' | 'day' | 'all';
+
+export interface LibrarySummary {
+  key: string;
+  label: string;
+  count: number;
+  cover_id: string;
+}
+
+export interface PlaceCluster {
+  row: number;
+  column: number;
+  latitude: number;
+  longitude: number;
+  count: number;
+  cover_id: string;
+}
+
+export interface OcrResult {
+  text: string | null;
+  status: 'legacy' | 'not_analyzed' | 'pending' | 'ready' | 'failed';
+  lines: Array<{ text: string; quad: Array<[number, number]>; confidence: number | null }>;
+  error: string | null;
 }
 
 export interface AlbumThemeItem {
@@ -440,6 +467,7 @@ export interface GalleryFilterState {
   tags?: string[];
   year: string;
   yearMonth?: string;
+  day?: string;
 }
 
 export interface UserPreferences {
@@ -498,7 +526,6 @@ export type ActiveView =
   | 'home'
   | 'library'
   | 'mindmap'
-  | 'timeline'
   | 'albums'
   | 'people'
   | 'places'

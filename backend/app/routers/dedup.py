@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from app.db.fts_sync import sync_asset_fts
 from app.db.session import get_db_connection
+from app.services.events import event_bus
 from app.services.dedup_service import (
     apply_triage_action,
     auto_dedup_execute,
@@ -50,6 +53,13 @@ class DedupSettingsRequest(BaseModel):
     delete_mode: str = Field(default="trash", pattern="^(trash|permanent)$")
 
 
+class BurstAlbumRequest(BaseModel):
+    group_id: str
+    asset_ids: list[str] = Field(min_length=2, max_length=600)
+    cover_id: str | None = None
+    max_hamming: int = Field(default=6, ge=0, le=16)
+
+
 @router.get("/groups")
 def get_dedup_groups(
     request: Request,
@@ -58,6 +68,58 @@ def get_dedup_groups(
     settings = request.app.state.settings
     with get_db_connection(settings.db_path) as conn:
         return list_duplicate_groups(conn, max_hamming=max_hamming)
+
+
+@router.post("/burst-album")
+def create_burst_album(payload: BurstAlbumRequest, request: Request) -> dict:
+    ids = sorted(set(payload.asset_ids))
+    with get_db_connection(request.app.state.settings.db_path) as conn:
+        groups = list_duplicate_groups(conn, max_hamming=payload.max_hamming)["similar_groups"]
+        group = next((group for group in groups if group["group_id"] == payload.group_id), None)
+        if not group or group["similarity_level"] != "high_burst" or ids != sorted(item["id"] for item in group["items"]):
+            raise HTTPException(409, "连拍组已变化，请刷新后重试")
+        cover = payload.cover_id or group["recommended_keep_id"]
+        if cover not in ids:
+            raise HTTPException(400, "封面必须来自所选连拍组")
+        album_id = uuid.uuid5(uuid.NAMESPACE_OID, "organizer-burst:" + "|".join(ids)).hex
+        conn.execute("BEGIN IMMEDIATE")
+        with conn:
+            marks = ",".join("?" for _ in ids)
+            assets = conn.execute(
+                f"""
+                SELECT id, COALESCE(captured_at, file_mtime) AS timestamp
+                FROM assets WHERE is_missing = 0 AND id IN ({marks})
+                ORDER BY timestamp, id
+                """,
+                ids,
+            ).fetchall()
+            if len(assets) != len(ids):
+                raise HTTPException(409, "部分连拍照片已移出图库，请刷新后重试")
+            if conn.execute("SELECT 1 FROM albums WHERE id = ?", (album_id,)).fetchone():
+                return {"album_id": album_id, "created": False, "count": len(ids)}
+            start = assets[0]["timestamp"]
+            title = f"连拍 · {start[:16].replace('T', ' ')}"
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO album_themes(id, name, icon, sort_order, is_system)
+                VALUES ('theme_burst', '连拍', '📷', 60, 0)
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO albums(id, title, album_type, theme_category, cover_asset_id, start_at, end_at, is_locked)
+                VALUES (?, ?, 'virtual_curated', '连拍', ?, ?, ?, 1)
+                """,
+                (album_id, title, cover, start, assets[-1]["timestamp"]),
+            )
+            for order, asset in enumerate(assets):
+                conn.execute(
+                    "INSERT INTO album_assets(album_id, asset_id, sort_order, added_source) VALUES (?, ?, ?, 'manual')",
+                    (album_id, asset["id"], order),
+                )
+                sync_asset_fts(conn, asset["id"])
+    event_bus.publish_sync("taxonomy.updated", {"reason": "burst_album_created"})
+    return {"album_id": album_id, "created": True, "count": len(ids)}
 
 
 @router.post("/auto-clean")

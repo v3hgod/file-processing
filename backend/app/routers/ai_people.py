@@ -63,6 +63,8 @@ class SetPersonCoverRequest(BaseModel):
 
 class VlmConfigRequest(BaseModel):
     enabled: bool = False
+    allow_cloud: bool = False
+    analysis_mode: str = Field(default="low_confidence", pattern="^(low_confidence|all)$")
     preset_id: str = "qwen"
     provider: str = Field(default="openai_compat", pattern="^(ollama|openai_compat|anthropic)$")
     base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
@@ -141,6 +143,8 @@ def get_vlm_config(request: Request) -> dict[str, Any]:
     if not row:
         return {
             "enabled": False,
+            "allow_cloud": False,
+            "analysis_mode": "low_confidence",
             "preset_id": "qwen",
             "provider": "openai_compat",
             "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -155,6 +159,8 @@ def get_vlm_config(request: Request) -> dict[str, Any]:
         data["api_key"] = "***"
     data.setdefault("preset_id", "ollama" if data.get("provider") == "ollama" else "custom")
     data.setdefault("custom_prompt", "")
+    data.setdefault("allow_cloud", False)
+    data.setdefault("analysis_mode", "low_confidence")
     data["has_api_key"] = has_key
     return data
 
@@ -170,6 +176,8 @@ def update_vlm_config(payload: VlmConfigRequest, request: Request) -> dict[str, 
         api_key = existing.get("api_key", "") if payload.api_key == "***" else payload.api_key.strip()
         saved = {
             "enabled": payload.enabled,
+            "allow_cloud": payload.allow_cloud,
+            "analysis_mode": payload.analysis_mode,
             "preset_id": payload.preset_id.strip() or "custom",
             "provider": payload.provider,
             "base_url": payload.base_url.strip(),
