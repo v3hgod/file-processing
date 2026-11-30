@@ -145,6 +145,19 @@ CREATE INDEX IF NOT EXISTS idx_photo_faces
 -- ============================================================================
 -- 5. Multi-Dimensional Tags & Full-Text Search (FTS5)
 -- ============================================================================
+CREATE TABLE IF NOT EXISTS photo_ocr_jobs (
+    asset_id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+    generation TEXT NOT NULL,
+    file_mtime_ns INTEGER NOT NULL,
+    file_size INTEGER NOT NULL,
+    sha256 TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'ready', 'failed')),
+    boxes_json TEXT,
+    error TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_photo_ocr_status ON photo_ocr_jobs(status);
+
 CREATE TABLE IF NOT EXISTS asset_tags (
     id TEXT PRIMARY KEY,
     asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,

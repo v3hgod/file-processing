@@ -31,7 +31,7 @@ import type {
   UserPreferences,
 } from './types/api';
 import { AlbumsView } from './views/AlbumsView';
-import { AllLibraryView } from './views/AllLibraryView';
+import { AllLibraryView, type LibraryPreviewNavigation } from './views/AllLibraryView';
 import { DedupView } from './views/DedupView';
 import { HomeView } from './views/HomeView';
 import { MindMapView } from './views/MindMapView';
@@ -208,6 +208,7 @@ export function App() {
   } | null>(null);
 
   const [activeAsset, setActiveAsset] = useState<AssetItem | null>(null);
+  const [libraryPreview, setLibraryPreview] = useState<LibraryPreviewNavigation | null>(null);
   const [manualFolderModal, setManualFolderModal] = useState(false);
   const [manualFolderPath, setManualFolderPath] = useState('');
   const [userPrefs, setUserPrefs] = useState<UserPreferences>(DEFAULT_PREFERENCES);
@@ -297,7 +298,6 @@ export function App() {
     setNodeAssets(nodeRes.items);
     setTimelineGroups(tlRes.groups);
     setTimelineTotal(tlRes.total);
-    setLibraryRefreshToken((n) => n + 1);
   }, [selectedNodeId, triageFilter, query, timelineGranularity, timelineFilter]);
 
   const refreshCoreRef = useRef(refreshCore);
@@ -319,6 +319,7 @@ export function App() {
         cleanupSse = subscribeEvents({
           'scan.progress': (data) => setScanStatus(data as ScanStatus),
           'analysis.stage1_ready': () => {
+            setLibraryRefreshToken((n) => n + 1);
             void refreshAssetsRef.current();
           },
           'analysis.stage2_progress': (data) => {
@@ -328,6 +329,10 @@ export function App() {
               void refreshCoreRef.current();
               void refreshAssetsRef.current();
             }
+          },
+          'analysis.ocr_progress': (data) => {
+            const counts = data as Pick<AiStatus['counts'], 'ocr_pending' | 'ocr_ready' | 'ocr_failed'>;
+            setAiStatus((prev) => (prev ? { ...prev, counts: { ...prev.counts, ...counts } } : prev));
           },
           'watcher.new_assets': (data) => {
             const info = data as { count?: number; sample?: string };
@@ -512,7 +517,7 @@ export function App() {
     await api.assignNode(assetId, nodeId, 'normal');
     await Promise.all([refreshCore(), refreshAssets()]);
     if (activeAsset?.id === assetId) {
-      setActiveAsset((prev) => (prev ? { ...prev, primary_node_id: nodeId } : null));
+      setActiveAsset((prev) => (prev?.id === assetId ? { ...prev, primary_node_id: nodeId } : prev));
     }
   };
 
@@ -585,7 +590,13 @@ export function App() {
     <div className="app-shell">
       <Sidebar
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={(view) => {
+          if (view !== activeView) {
+            setActiveAsset(null);
+            setLibraryPreview(null);
+          }
+          setActiveView(view);
+        }}
         sources={sources}
         onToggleWatchSource={async (id, nextWatch) => {
           await api.toggleWatchSource(id, nextWatch);
@@ -644,6 +655,14 @@ export function App() {
               await refreshCore();
             } catch (err) {
               setSidecarBanner(`启动智能识别失败：${String(err)}`);
+            }
+          }}
+          onRetryOcr={async () => {
+            try {
+              await api.retryOcr();
+              setAiStatus(await api.getAiStatus());
+            } catch (err) {
+              setSidecarBanner(`重试文字识别失败：${String(err)}`);
             }
           }}
           onOpenVlmModal={() => {
@@ -725,6 +744,8 @@ export function App() {
                 await Promise.all([refreshCore(), refreshAssets()]);
               }}
               onOpenAsset={setActiveAsset}
+              previewAssetId={activeAsset?.id}
+              onPreviewNavigation={setLibraryPreview}
             />
           )}
 
@@ -977,7 +998,11 @@ export function App() {
       </main>
 
       <PhotoModal
+        key={activeAsset?.id}
         asset={activeAsset}
+        previous={activeView === 'library' && libraryPreview?.assetId === activeAsset?.id ? libraryPreview?.previous : undefined}
+        next={activeView === 'library' && libraryPreview?.assetId === activeAsset?.id ? libraryPreview?.next : undefined}
+        onNavigate={setActiveAsset}
         nodes={treeRoots}
         tagCatalog={tagCatalog}
         albums={albums}

@@ -10,9 +10,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
 
 from app.plugins.base import FaceDetectionResult
+from app.plugins.photo.inference_image import inference_image
 
 logger = logging.getLogger(__name__)
 
@@ -56,21 +57,27 @@ class FaceEngine:
                         cuda_usable = True
                     except OSError:
                         cuda_usable = False
-                providers = (
-                    ["CUDAExecutionProvider", "CPUExecutionProvider"]
-                    if cuda_usable
-                    else ["CPUExecutionProvider"]
-                )
-                app = FaceAnalysis(
-                    name="buffalo_l",
-                    root=str(self._models_dir),
-                    allowed_modules=["detection", "recognition"],
-                    providers=providers,
-                )
-                ctx_id = 0 if cuda_usable else -1
-                app.prepare(ctx_id=ctx_id, det_thresh=0.40, det_size=(640, 640))
+                def load(providers: list[str], ctx_id: int) -> Any:
+                    app = FaceAnalysis(
+                        name="buffalo_l",
+                        root=str(self._models_dir),
+                        allowed_modules=["detection", "recognition"],
+                        providers=providers,
+                    )
+                    app.prepare(ctx_id=ctx_id, det_thresh=0.40, det_size=(640, 640))
+                    return app
+
+                app = None
+                if cuda_usable:
+                    try:
+                        app = load(["CUDAExecutionProvider", "CPUExecutionProvider"], 0)
+                    except Exception as exc:
+                        logger.warning("InsightFace CUDA unavailable, using CPU: %s", exc)
+                if app is None:
+                    app = load(["CPUExecutionProvider"], -1)
                 self._app = app
-                self._provider = providers[0]
+                detector = app.models.get("detection")
+                self._provider = detector.session.get_providers()[0] if detector else "unavailable"
                 self._last_error = None
                 return True
             except Exception as exc:
@@ -78,27 +85,22 @@ class FaceEngine:
                 logger.warning("InsightFace unavailable: %s", exc)
                 return False
 
-    def detect_and_embed(self, image_path: Path) -> list[FaceDetectionResult]:
+    def detect_and_embed(self, image_path: Path | Image.Image) -> list[FaceDetectionResult]:
         if not self.ensure_loaded():
             return []
 
-        with Image.open(image_path) as raw:
-            img = ImageOps.exif_transpose(raw)
-            if img.mode != "RGB":
-                img = img.convert("RGB")
-            orig_w, orig_h = img.size
-            # Downscale ultra-large images for fast detection while normalizing bboxes
-            img.thumbnail((1600, 1600), Image.Resampling.BILINEAR)
-            det_w, det_h = img.size
-            rgb = np.asarray(img, dtype=np.uint8)
-            bgr = rgb[:, :, ::-1].copy()
+        img = inference_image(image_path, 1600)
+        det_w, det_h = img.size
+        rgb = np.asarray(img, dtype=np.uint8)
+        bgr = rgb[:, :, ::-1].copy()
 
         try:
             faces = self._app.get(bgr)
         except Exception as exc:
             self._last_error = f"{type(exc).__name__}: {exc}"
-            logger.warning("Face detection skipped on %s: %s", image_path.name, exc)
+            logger.warning("Face detection skipped: %s", exc)
             return []
+        self._last_error = None
 
         results: list[FaceDetectionResult] = []
         for f in faces or []:
@@ -136,7 +138,7 @@ class FaceEngine:
 
     def save_face_crop(
         self,
-        image_path: Path,
+        image_path: Path | Image.Image,
         face: FaceDetectionResult,
         face_id: str,
     ) -> Path | None:
@@ -145,22 +147,19 @@ class FaceEngine:
         if out_path.exists():
             return out_path
         try:
-            with Image.open(image_path) as raw:
-                img = ImageOps.exif_transpose(raw)
-                if img.mode != "RGB":
-                    img = img.convert("RGB")
-                w, h = img.size
-                pad_x = face.bbox_w * 0.25
-                pad_y = face.bbox_h * 0.25
-                left = max(0, int((face.bbox_x - pad_x) * w))
-                top = max(0, int((face.bbox_y - pad_y) * h))
-                right = min(w, int((face.bbox_x + face.bbox_w + pad_x) * w))
-                bottom = min(h, int((face.bbox_y + face.bbox_h + pad_y) * h))
-                if right <= left or bottom <= top:
-                    return None
-                crop = img.crop((left, top, right, bottom))
-                crop.thumbnail((192, 192), Image.Resampling.LANCZOS)
-                crop.save(out_path, format="WEBP", quality=85)
+            img = inference_image(image_path, 2400)
+            w, h = img.size
+            pad_x = face.bbox_w * 0.25
+            pad_y = face.bbox_h * 0.25
+            left = max(0, int((face.bbox_x - pad_x) * w))
+            top = max(0, int((face.bbox_y - pad_y) * h))
+            right = min(w, int((face.bbox_x + face.bbox_w + pad_x) * w))
+            bottom = min(h, int((face.bbox_y + face.bbox_h + pad_y) * h))
+            if right <= left or bottom <= top:
+                return None
+            crop = img.crop((left, top, right, bottom))
+            crop.thumbnail((192, 192), Image.Resampling.LANCZOS)
+            crop.save(out_path, format="WEBP", quality=85)
             return out_path
         except Exception:
             return None

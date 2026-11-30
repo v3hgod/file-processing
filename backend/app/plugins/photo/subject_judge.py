@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from app.config.settings import APP_ROOT
@@ -26,9 +27,15 @@ class SubjectDecision:
     is_receipt_junk: bool = False
 
 
+@lru_cache(maxsize=1)
 def _load_default_rules() -> dict[str, Any]:
     seed = json.loads((APP_ROOT / "config" / "taxonomy_default.json").read_text(encoding="utf-8"))
     return seed
+
+
+def receipt_keyword(text: str | None) -> str | None:
+    keywords = _load_default_rules().get("junk_triage_rules", {}).get("receipt_ocr_keywords", [])
+    return next((str(word) for word in keywords if text and str(word) in text), None)
 
 
 def resolve_dominant_subject(
@@ -43,12 +50,10 @@ def resolve_dominant_subject(
     """Resolve physical folder destination via subject-weight rules while keeping all search tags."""
     defaults = _load_default_rules()
     conflict_cfg = rules_override or defaults.get("conflict_resolution", {})
-    junk_cfg = defaults.get("junk_triage_rules", {})
 
     portrait_min_area = float(conflict_cfg.get("portrait_min_area_ratio", 0.045))
     portrait_min_det = float(conflict_cfg.get("portrait_min_det_score", 0.65))
     landscape_max_face = float(conflict_cfg.get("landscape_max_face_area_ratio", 0.025))
-    receipt_keywords = [str(k) for k in junk_cfg.get("receipt_ocr_keywords", [])]
 
     tags: list[TagCandidate] = []
     camera = fast_meta.detail_fields.get("camera_model")
@@ -138,7 +143,7 @@ def resolve_dominant_subject(
         )
 
     # 1. Pre-triage junk & OCR receipt/order detection
-    ocr_hit_kw = next((kw for kw in receipt_keywords if ocr_text and kw in ocr_text), None)
+    ocr_hit_kw = receipt_keyword(ocr_text)
     if fast_meta.triage_disposition == TriageDisposition.JUNK_SUSPECTED:
         if fast_meta.junk_reason:
             tags.append(TagCandidate(dimension="life", value=fast_meta.junk_reason, source="rule"))

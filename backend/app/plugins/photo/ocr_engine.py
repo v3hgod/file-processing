@@ -3,14 +3,32 @@
 from __future__ import annotations
 
 import logging
+import math
+import os
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
+
+from app.plugins.photo.inference_image import inference_image
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class OcrLine:
+    text: str
+    quad: list[tuple[float, float]]
+    confidence: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class OcrResult:
+    text: str | None
+    lines: list[OcrLine]
 
 
 class OcrEngine:
@@ -33,7 +51,7 @@ class OcrEngine:
             try:
                 from rapidocr_onnxruntime import RapidOCR
 
-                self._ocr = RapidOCR()
+                self._ocr = RapidOCR(intra_op_num_threads=min(2, os.cpu_count() or 1), inter_op_num_threads=1)
                 self._last_error = None
                 return True
             except Exception as exc:
@@ -42,21 +60,38 @@ class OcrEngine:
                 return False
 
     def extract_text(self, image_path: Path) -> str | None:
-        if not self.ensure_loaded():
-            return None
         try:
-            with Image.open(image_path) as raw:
-                img = ImageOps.exif_transpose(raw)
-                if img.mode != "RGB":
-                    img = img.convert("RGB")
-                img.thumbnail((1280, 1280), Image.Resampling.BILINEAR)
-                arr = np.asarray(img, dtype=np.uint8)
-            result, _ = self._ocr(arr)
-            if not result:
-                return None
-            lines = [str(item[1]).strip() for item in result if len(item) >= 2 and item[1]]
-            joined = " ".join(line for line in lines if line)
-            return joined or None
+            return self.recognize(image_path).text
         except Exception as exc:
             self._last_error = str(exc)
             return None
+
+    def recognize(self, source: Path | Image.Image) -> OcrResult:
+        if not self.ensure_loaded():
+            raise RuntimeError(self._last_error or "OCR 模型不可用")
+        try:
+            image = inference_image(source, 1280)
+            width, height = image.size
+            arr = np.asarray(image, dtype=np.uint8)
+            with self._lock:
+                result, _ = self._ocr(arr)
+            text_parts = []
+            lines = []
+            for item in result or []:
+                text = str(item[1]).strip() if len(item) >= 2 and item[1] else ""
+                if not text:
+                    continue
+                text_parts.append(text)
+                points = [(float(x) / width, float(y) / height) for x, y in item[0]]
+                if len(points) != 4 or not all(math.isfinite(v) for point in points for v in point):
+                    continue
+                quad = [(min(1.0, max(0.0, x)), min(1.0, max(0.0, y))) for x, y in points]
+                confidence = float(item[2]) if len(item) >= 3 else None
+                if confidence is not None and not math.isfinite(confidence):
+                    confidence = None
+                lines.append(OcrLine(text=text, quad=quad, confidence=confidence))
+            self._last_error = None
+            return OcrResult(" ".join(text_parts) or None, lines)
+        except Exception as exc:
+            self._last_error = str(exc)
+            raise

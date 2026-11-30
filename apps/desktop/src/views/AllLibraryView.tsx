@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   FolderInput,
@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { EMPTY_GALLERY_FILTER, GalleryFilterBar } from '../components/GalleryFilterBar';
-import { PhotoCard } from '../components/PhotoCard';
+import { VirtualPhotoGrid } from './VirtualPhotoGrid';
 import type {
   AlbumItem,
   AssetItem,
@@ -54,6 +54,12 @@ function mergeTimelineGroups(prev: TimelineGroup[], incoming: TimelineGroup[]): 
   return order.map((k) => map.get(k)!);
 }
 
+export interface LibraryPreviewNavigation {
+  assetId: string;
+  previous?: AssetItem;
+  next?: AssetItem;
+}
+
 interface AllLibraryViewProps {
   query: string;
   facets: GalleryFacets | null;
@@ -68,7 +74,9 @@ interface AllLibraryViewProps {
   onOpenRenameForAssets: (assetIds: string[], scopeLabel: string) => void;
   onOpenQuickOrganize: () => void;
   onRefreshLibrary: () => Promise<void>;
-  onOpenAsset: (asset: AssetItem) => void;
+  onOpenAsset: (asset: AssetItem | null) => void;
+  previewAssetId?: string;
+  onPreviewNavigation: (navigation: LibraryPreviewNavigation | null) => void;
 }
 
 function flattenNodes(roots: TaxonomyNode[]): Array<{ id: string; label: string }> {
@@ -96,6 +104,8 @@ export function AllLibraryView({
   onOpenQuickOrganize,
   onRefreshLibrary,
   onOpenAsset,
+  previewAssetId,
+  onPreviewNavigation,
 }: AllLibraryViewProps) {
   const [granularity, setGranularity] = useState<'year' | 'month' | 'day'>('month');
   const [scopeTab, setScopeTab] = useState<'all' | 'normal' | 'junk_suspected' | 'locked'>('all');
@@ -115,7 +125,10 @@ export function AllLibraryView({
 
   const scrollRootRef = useRef<HTMLDivElement | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
-  const requestEpochRef = useRef(0);
+  const requestRef = useRef<{ controller: AbortController; busy: boolean } | null>(null);
+  const queryRef = useRef('');
+  const loadedRef = useRef(0);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const buildQueryParams = useCallback(
     (offsetVal: number) => ({
@@ -138,67 +151,91 @@ export function AllLibraryView({
     [scopeTab, granularity, query, filter],
   );
 
-  const loadLibrary = useCallback(async () => {
-    const epoch = ++requestEpochRef.current;
-    setLoading(true);
+  const scopeKey = JSON.stringify(buildQueryParams(0));
+  const loadPages = useCallback(async (mode: 'refresh' | 'next' | 'all') => {
+    const request = requestRef.current;
+    if (!request || request.busy || (mode !== 'refresh' && loadedRef.current >= total)) return;
+    request.busy = true;
+    const { signal } = request.controller;
+    setLoadError(null);
+    if (mode === 'refresh') setLoading(true);
+    else setLoadingMore(true);
     try {
-      const res = await api.getTimeline(buildQueryParams(0));
-      if (epoch !== requestEpochRef.current) return;
-      const firstBatchCount = res.groups.reduce((acc, g) => acc + g.items.length, 0);
-      setGroups(res.groups);
-      setTotal(res.total);
-      setLoadedCount(firstBatchCount);
+      let offset = mode === 'refresh' ? 0 : loadedRef.current;
+      let target = mode === 'refresh' ? Math.max(PAGE_SIZE, loadedRef.current) : total;
+      let refreshed: TimelineGroup[] = [];
+      do {
+        const limit = mode === 'next' ? PAGE_SIZE : Math.min(600, Math.max(PAGE_SIZE, target - offset));
+        const page = await api.getTimeline({ ...buildQueryParams(offset), limit }, signal);
+        if (signal.aborted) return;
+        const count = page.groups.reduce((sum, group) => sum + group.items.length, 0);
+        offset += count;
+        target = mode === 'refresh' ? Math.min(target, page.total) : page.total;
+        if (mode === 'refresh') {
+          refreshed = mergeTimelineGroups(refreshed, page.groups);
+        } else {
+          setGroups((old) => mergeTimelineGroups(old, page.groups));
+          loadedRef.current = offset;
+          setLoadedCount(offset);
+          setTotal(count ? page.total : offset);
+        }
+        if (mode === 'refresh' && (!count || offset >= target)) {
+          setGroups(refreshed);
+          loadedRef.current = offset;
+          setLoadedCount(offset);
+          setTotal(page.total);
+          const validIds = new Set(refreshed.flatMap((group) => group.items.map((asset) => asset.id)));
+          setSelectedIds((old) => old.filter((id) => validIds.has(id)));
+        }
+        if (!count || mode === 'next') break;
+      } while (offset < target);
+    } catch (error) {
+      if (!signal.aborted) setLoadError(String(error));
     } finally {
-      if (epoch === requestEpochRef.current) setLoading(false);
-    }
-  }, [buildQueryParams, refreshToken]);
-
-  const loadMore = useCallback(async () => {
-    if (loading || loadingMore || loadedCount >= total) return;
-    const epoch = requestEpochRef.current;
-    setLoadingMore(true);
-    try {
-      const res = await api.getTimeline(buildQueryParams(loadedCount));
-      if (epoch !== requestEpochRef.current) return;
-      const pageCount = res.groups.reduce((acc, g) => acc + g.items.length, 0);
-      setGroups((prev) => mergeTimelineGroups(prev, res.groups));
-      setTotal(res.total);
-      setLoadedCount((prev) => prev + pageCount);
-    } finally {
-      if (epoch === requestEpochRef.current) setLoadingMore(false);
-    }
-  }, [buildQueryParams, loadedCount, loading, loadingMore, total]);
-
-  const loadAllRemaining = async () => {
-    if (loading || loadingMore || loadedCount >= total) return;
-    const epoch = requestEpochRef.current;
-    setLoadingMore(true);
-    try {
-      let curOffset = loadedCount;
-      while (curOffset < total && epoch === requestEpochRef.current) {
-        const res = await api.getTimeline({ ...buildQueryParams(curOffset), limit: 600 });
-        if (epoch !== requestEpochRef.current) return;
-        const cnt = res.groups.reduce((acc, g) => acc + g.items.length, 0);
-        if (cnt === 0) break;
-        setGroups((prev) => mergeTimelineGroups(prev, res.groups));
-        curOffset += cnt;
-        setLoadedCount(curOffset);
-        setTotal(res.total);
+      if (!signal.aborted) {
+        request.busy = false;
+        setLoading(false);
+        setLoadingMore(false);
       }
-    } finally {
-      if (epoch === requestEpochRef.current) setLoadingMore(false);
     }
-  };
+  }, [buildQueryParams, total]);
 
-  useEffect(() => {
-    const t = setTimeout(() => void loadLibrary(), 100);
-    return () => clearTimeout(t);
-  }, [loadLibrary]);
+  const loadPagesRef = useRef(loadPages);
+  useLayoutEffect(() => {
+    loadPagesRef.current = loadPages;
+  }, [loadPages]);
+
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    requestRef.current = { controller, busy: false };
+    const scopeChanged = scopeKey !== queryRef.current;
+    queryRef.current = scopeKey;
+    if (scopeChanged) {
+      setGroups([]);
+      setTotal(0);
+      setSelectedIds([]);
+      setLoadedCount(0);
+      loadedRef.current = 0;
+      if (scrollRootRef.current) scrollRootRef.current.scrollTop = 0;
+      onOpenAsset(null);
+    }
+    setLoadError(null);
+    setLoading(true);
+    setLoadingMore(false);
+    const timer = setTimeout(() => void loadPagesRef.current('refresh'), query.trim() ? 100 : 0);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [scopeKey, refreshToken, onOpenAsset, query]);
+
+  const loadLibrary = () => loadPages('refresh');
+  const loadMore = useCallback(() => loadPages('next'), [loadPages]);
 
   useEffect(() => {
     const target = loadMoreRef.current;
     const root = scrollRootRef.current;
-    if (!target || !root || loadedCount >= total || loading) return;
+    if (!target || !root || loadedCount >= total || loading || loadingMore || loadError) return;
     const obs = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) {
@@ -209,17 +246,26 @@ export function AllLibraryView({
     );
     obs.observe(target);
     return () => obs.disconnect();
-  }, [loadMore, loadedCount, total, loading]);
+  }, [loadMore, loadedCount, total, loading, loadingMore, loadError]);
 
   const allItems = useMemo(() => groups.flatMap((g) => g.items), [groups]);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const previewIndex = previewAssetId ? allItems.findIndex((asset) => asset.id === previewAssetId) : -1;
+  useEffect(() => {
+    if (!previewAssetId || previewIndex < 0) {
+      onPreviewNavigation(null);
+      return;
+    }
+    onPreviewNavigation({ assetId: previewAssetId, previous: allItems[previewIndex - 1], next: allItems[previewIndex + 1] });
+    if (previewIndex === allItems.length - 1 && loadedCount < total && !loading && !loadError) void loadMore();
+  }, [previewAssetId, previewIndex, allItems, onPreviewNavigation, loadedCount, total, loading, loadError, loadMore]);
   const flatNodes = useMemo(() => flattenNodes(treeRoots), [treeRoots]);
 
   const toggleAsset = useCallback((id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }, []);
 
-  const toggleAllVisible = () => {
+  const toggleAllLoaded = () => {
     if (selectedIds.length === allItems.length && allItems.length > 0) {
       setSelectedIds([]);
     } else {
@@ -275,7 +321,8 @@ export function AllLibraryView({
             ))}
           </div>
 
-          <button type="button" className="btn btn-primary" onClick={onOpenQuickOrganize}>
+          <button type="button" className="btn btn-primary" onClick={onOpenQuickOrganize}
+            title="在整理窗口里选择操作范围">
             <Wand2 size={14} />
             范围一键整理
           </button>
@@ -372,14 +419,15 @@ export function AllLibraryView({
             <input
               type="checkbox"
               checked={allItems.length > 0 && selectedIds.length === allItems.length}
-              onChange={toggleAllVisible}
+              onChange={toggleAllLoaded}
             />
             <span>
               {selectedIds.length > 0
-                ? `已选择 ${selectedIds.length} / ${allItems.length} 项`
-                : `全选当前列表 (${allItems.length} 项)`}
+                ? `已选择 ${selectedIds.length} / ${allItems.length} 个已加载项目`
+                : `全选已加载 (${allItems.length} 项)`}
             </span>
           </label>
+          {loadedCount < total && <span>加载全部后可全选当前筛选结果</span>}
 
           {selectedIds.length > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -552,6 +600,12 @@ export function AllLibraryView({
         </div>
       )}
 
+      {loadError && (
+        <div className="empty-state" role="status">
+          <span>图库加载失败 · {loadError}</span>
+          <button type="button" className="btn" onClick={() => void loadPages(loadedRef.current < total ? 'next' : 'refresh')}>重试</button>
+        </div>
+      )}
       {loading && groups.length === 0 ? (
         <div className="empty-state">正在加载全库照片...</div>
       ) : groups.length === 0 ? (
@@ -571,29 +625,14 @@ export function AllLibraryView({
         </div>
       ) : (
         <>
-          {groups.map((grp) => (
-            <section key={grp.year_month} className="timeline-group">
-              <h3 className="timeline-group-title">
-                <span className="timeline-date-badge">{grp.label}</span>
-                <span className="pill-count">{grp.count} 张</span>
-              </h3>
-              <div
-                className="photo-grid"
-                style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${thumbSize}px, 1fr))` }}
-              >
-                {grp.items.map((item) => (
-                  <PhotoCard
-                    key={item.id}
-                    asset={item}
-                    selectable
-                    checked={selectedSet.has(item.id)}
-                    onToggleCheck={toggleAsset}
-                    onSelect={onOpenAsset}
-                  />
-                ))}
-              </div>
-            </section>
-          ))}
+          <VirtualPhotoGrid
+            groups={groups}
+            thumbSize={thumbSize}
+            scrollRoot={scrollRootRef}
+            selected={selectedSet}
+            onToggle={toggleAsset}
+            onOpen={onOpenAsset}
+          />
 
           <div
             ref={loadMoreRef}
@@ -610,7 +649,7 @@ export function AllLibraryView({
             {loadedCount < total ? (
               <>
                 <span>
-                  已显示 {loadedCount} / {total} 项（下滑自动续载）
+                  已加载 {loadedCount} / {total} 项（下滑自动续载）
                 </span>
                 <button
                   type="button"
@@ -625,7 +664,7 @@ export function AllLibraryView({
                   type="button"
                   className="btn btn-primary"
                   disabled={loadingMore}
-                  onClick={() => void loadAllRemaining()}
+                  onClick={() => void loadPages('all')}
                 >
                   一次性加载全部剩余 ({total - loadedCount})
                 </button>

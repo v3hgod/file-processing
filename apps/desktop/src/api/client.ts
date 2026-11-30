@@ -172,7 +172,7 @@ export const api = {
     lockedOnly?: boolean;
     limit?: number;
     offset?: number;
-  } = {}) => {
+  } = {}, signal?: AbortSignal) => {
     const sp = new URLSearchParams({
       triage_status: params.triageStatus ?? 'all',
       granularity: params.granularity ?? 'month',
@@ -192,6 +192,7 @@ export const api = {
     if (params.lockedOnly !== undefined) sp.set('locked_only', String(params.lockedOnly));
     return apiFetch<{ total: number; years: string[]; groups: TimelineGroup[] }>(
       `/api/timeline?${sp.toString()}`,
+      { signal },
     );
   },
   getGalleryFacets: () => apiFetch<GalleryFacets>('/api/gallery/facets'),
@@ -377,6 +378,7 @@ export const api = {
       body: JSON.stringify({ person_a: personA, person_b: personB }),
     }),
   getAiStatus: () => apiFetch<AiStatus>('/api/ai/status'),
+  retryOcr: () => apiFetch<{ queued: number }>('/api/ai/ocr/retry', { method: 'POST' }),
   triggerAiAnalysis: (
     force = false,
     scopeType: 'all' | 'source' | 'album' | 'node' = 'all',

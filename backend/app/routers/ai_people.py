@@ -20,6 +20,7 @@ from app.plugins.photo.vlm_optional import (
     test_vlm_connection,
 )
 from app.services.events import event_bus
+from app.services.ocr_queue import ocr_counts
 
 router = APIRouter(tags=["ai_people"])
 
@@ -79,6 +80,8 @@ def get_ai_status(request: Request) -> dict[str, Any]:
             """
             SELECT COUNT(*) AS cnt FROM assets
             WHERE is_missing = 0 AND media_type = 'photo' AND analysis_status IN ('pending', 'fast_done', 'failed')
+                AND is_locked = 0 AND NOT EXISTS (SELECT 1 FROM media_sources
+                    WHERE media_sources.id = assets.source_id AND media_sources.is_locked = 1)
             """
         ).fetchone()
         done_row = conn.execute(
@@ -88,13 +91,21 @@ def get_ai_status(request: Request) -> dict[str, Any]:
             """
         ).fetchone()
         vec_row = conn.execute("SELECT COUNT(*) AS cnt FROM asset_embeddings").fetchone()
+        ocr = ocr_counts(conn)
     status_data = ai_manager.get_status()
     status_data["counts"] = {
         "pending_stage2": pending_row["cnt"] if pending_row else 0,
         "done_stage2": done_row["cnt"] if done_row else 0,
         "indexed_vectors": vec_row["cnt"] if vec_row else 0,
+        **ocr,
     }
     return status_data
+
+
+@router.post("/api/ai/ocr/retry", status_code=202)
+def retry_ocr(request: Request) -> dict[str, int]:
+    with get_db_connection(request.app.state.settings.db_path) as conn:
+        return {"queued": request.app.state.ai_manager.ocr_queue.retry(conn)}
 
 
 @router.post("/api/ai/analyze-pending", status_code=202)

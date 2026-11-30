@@ -77,6 +77,7 @@ def create_app(
         app.state.watcher_manager = watcher_manager
         app.state.update_manager = update_manager
         event_bus.bind_loop(asyncio.get_running_loop())
+        ai_manager.ocr_queue.start()
         try:
             yield
         finally:

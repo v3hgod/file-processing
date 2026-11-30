@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import mimetypes
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -443,6 +444,27 @@ def get_timeline(
         for g in groups_map.values()
     ]
     return {"total": total, "years": years, "groups": groups}
+
+
+@router.get("/api/assets/{asset_id}/ocr")
+def get_asset_ocr(asset_id: str, request: Request) -> dict:
+    with get_db_connection(request.app.state.settings.db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT pd.ocr_text, q.status, q.boxes_json, q.error
+            FROM photo_details pd LEFT JOIN photo_ocr_jobs q ON q.asset_id = pd.asset_id
+            WHERE pd.asset_id = ?
+            """,
+            (asset_id,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="照片不存在")
+    return {
+        "text": row["ocr_text"],
+        "status": row["status"] or ("legacy" if row["ocr_text"] else "not_analyzed"),
+        "lines": json.loads(row["boxes_json"]) if row["boxes_json"] else [],
+        "error": row["error"],
+    }
 
 
 @router.patch("/api/assets/{asset_id}/lock")

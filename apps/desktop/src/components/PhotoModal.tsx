@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react';
-import { FolderPlus, FolderSearch, ImageOff, Lock, Plus, Tag, Unlock, Users, X } from 'lucide-react';
-import { api, buildPreviewUrl, buildThumbUrl } from '../api/client';
+import { ChevronLeft, ChevronRight, FolderPlus, FolderSearch, Lock, Plus, Tag, Unlock, Users, X } from 'lucide-react';
+import { api, buildPreviewUrl } from '../api/client';
 import type { AlbumItem, AssetItem, PersonItem, TagDefinition, TaxonomyNode } from '../types/api';
+import { PhotoPreview } from './PhotoPreview';
 
 interface PhotoModalProps {
   asset: AssetItem | null;
+  previous?: AssetItem;
+  next?: AssetItem;
+  onNavigate?: (asset: AssetItem) => void;
   nodes: TaxonomyNode[];
   tagCatalog?: TagDefinition[];
   albums?: AlbumItem[];
@@ -29,6 +33,9 @@ function flattenNodes(roots: TaxonomyNode[]): Array<{ id: string; label: string 
 
 export function PhotoModal({
   asset,
+  previous,
+  next,
+  onNavigate,
   nodes,
   tagCatalog = [],
   albums = [],
@@ -44,18 +51,49 @@ export function PhotoModal({
   const [targetPersonId, setTargetPersonId] = useState('');
   const [isLockedLocal, setIsLockedLocal] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const [imgStage, setImgStage] = useState<'preview' | 'thumb' | 'failed'>('preview');
 
   useEffect(() => {
     if (!asset) return;
-    setImgStage('preview');
     setIsLockedLocal(Boolean(asset.is_locked));
     setMsg(null);
     setTags(asset.tags ?? []);
+    let current = true;
     void api.getAssetTags(asset.id).then((res) => {
-      setTags(Array.from(new Set(res.items.map((t) => t.tag_value))));
-    });
+      if (current) setTags(Array.from(new Set(res.items.map((t) => t.tag_value))));
+    }).catch(() => { /* Use the tags included with the photo. */ });
+    return () => { current = false; };
   }, [asset]);
+
+  const previousUrl = previous && buildPreviewUrl(previous.id);
+  const nextUrl = next && buildPreviewUrl(next.id);
+  useEffect(() => {
+    const images = [previousUrl, nextUrl].flatMap((url) => {
+      if (!url) return [];
+      const image = new Image();
+      image.fetchPriority = 'low';
+      image.src = url;
+      return [image];
+    });
+    return () => images.forEach((image) => image.removeAttribute('src'));
+  }, [previousUrl, nextUrl]);
+
+  useEffect(() => {
+    if (!asset) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]')) return;
+      const neighbor = event.key === 'ArrowLeft' ? previous : event.key === 'ArrowRight' ? next : undefined;
+      if (neighbor && onNavigate) {
+        event.preventDefault();
+        onNavigate(neighbor);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [asset, previous, next, onNavigate, onClose]);
 
   if (!asset) return null;
   const flatOptions = flattenNodes(nodes);
@@ -96,63 +134,16 @@ export function PhotoModal({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-preview" style={{ position: 'relative' }}>
-          {imgStage !== 'failed' ? (
-            <img
-              key={`${asset.id}-${imgStage}`}
-              src={imgStage === 'preview' ? buildPreviewUrl(asset.id) : buildThumbUrl(asset.id)}
-              alt={asset.file_name}
-              onError={() => {
-                setImgStage((prev) => (prev === 'preview' ? 'thumb' : 'failed'));
-              }}
-            />
-          ) : (
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: 10,
-                color: '#cbd5e1',
-                padding: 24,
-                textAlign: 'center',
-              }}
-            >
-              <ImageOff size={40} color="#94a3b8" />
-              <div style={{ fontSize: 14, fontWeight: 600 }}>暂无法加载该图片预览</div>
-              <div style={{ fontSize: 12, color: '#94a3b8', maxWidth: 380, wordBreak: 'break-all' }}>
-                {asset.current_path}
-              </div>
-              {window.organizerBridge && (
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ marginTop: 6 }}
-                  onClick={() => void window.organizerBridge?.revealInExplorer(asset.current_path)}
-                >
-                  <FolderSearch size={14} />
-                  在资源管理器中查看原文件
-                </button>
-              )}
+        <PhotoPreview key={asset.id} asset={asset}>
+          {onNavigate && (previous || next) && (
+            <div className="modal-preview-navigation">
+              <button type="button" className="btn" disabled={!previous} aria-label="上一张"
+                onClick={() => previous && onNavigate(previous)}><ChevronLeft size={20} /></button>
+              <button type="button" className="btn" disabled={!next} aria-label="下一张"
+                onClick={() => next && onNavigate(next)}><ChevronRight size={20} /></button>
             </div>
           )}
-          {imgStage === 'thumb' && (
-            <span
-              style={{
-                position: 'absolute',
-                bottom: 12,
-                left: 12,
-                fontSize: 11,
-                padding: '3px 9px',
-                borderRadius: 999,
-                background: 'rgba(11, 28, 48, 0.72)',
-                color: '#e2e8f0',
-              }}
-            >
-              原图直出受限 · 已自动切换高清兼容缩略图
-            </span>
-          )}
-        </div>
+        </PhotoPreview>
 
         <div className="modal-meta">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>

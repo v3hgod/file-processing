@@ -217,7 +217,7 @@ class ScanManager:
 
         existing = conn.execute(
             """
-            SELECT id, file_size, file_mtime, preview_status, thumb_path,
+            SELECT id, file_size, file_mtime, preview_status, thumb_path, sha256,
                    COALESCE(is_locked, 0) AS is_locked
             FROM assets WHERE current_path = ?
             """,
@@ -249,6 +249,10 @@ class ScanManager:
         )
 
         fast_meta = plugin.extract_fast_metadata(asset_input)
+        if existing is not None and existing["sha256"] != fast_meta.sha256:
+            conn.execute("DELETE FROM photo_ocr_jobs WHERE asset_id = ?", (asset_id,))
+            conn.execute("UPDATE photo_details SET ocr_text = NULL WHERE asset_id = ?", (asset_id,))
+            conn.execute("DELETE FROM asset_tags WHERE asset_id = ? AND source = 'ocr'", (asset_id,))
         thumb_path = plugin.generate_thumbnail(
             asset_input,
             self._settings.thumbs_dir,

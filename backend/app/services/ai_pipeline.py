@@ -8,16 +8,16 @@ import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from PIL import Image
 
 from app.config.settings import Settings
 from app.db.fts_sync import sync_asset_fts
 from app.db.session import create_connection
-from app.plugins.base import AssetInput, FastMetadataResult, TriageDisposition
+from app.plugins.base import FastMetadataResult, TagCandidate, TriageDisposition
 from app.plugins.photo.clip_engine import DEFAULT_CLIP_MODEL, ClipEngine
 from app.plugins.photo.face_engine import (
     FaceEngine,
@@ -25,11 +25,35 @@ from app.plugins.photo.face_engine import (
     recluster_people_faces,
 )
 from app.plugins.photo.ocr_engine import OcrEngine
+from app.plugins.photo.inference_image import inference_image
 from app.plugins.photo.subject_judge import resolve_dominant_subject
 from app.plugins.photo.vlm_optional import refine_with_vlm
 from app.services.events import event_bus
-from app.services.taxonomy_service import build_taxonomy_tree, ensure_node_by_path, resolve_node_by_path
+from app.services.ocr_queue import PhotoOcrQueue, ocr_counts
+from app.services.photo_version import indexed_file_version, unlocked_photo
+from app.services.taxonomy_service import build_taxonomy_tree, ensure_node_by_path
 from app.services.vector_search import VectorSearchIndex
+
+
+def _fast_metadata(row: sqlite3.Row) -> FastMetadataResult:
+    return FastMetadataResult(
+        sha256=row["sha256"] or "",
+        perceptual_hash=row["perceptual_hash"],
+        blur_score=row["blur_score"],
+        width=row["width"],
+        height=row["height"],
+        triage_disposition=TriageDisposition(row["triage_status"])
+        if row["triage_status"] in {"normal", "junk_suspected"}
+        else TriageDisposition.NORMAL,
+        junk_reason=row["junk_reason"],
+        detail_fields={
+            "camera_model": row["camera_model"],
+            "latitude": row["latitude"],
+            "longitude": row["longitude"],
+            "province": row["province"],
+            "city": row["city"],
+        },
+    )
 
 
 @dataclass(slots=True)
@@ -38,6 +62,7 @@ class AiProgress:
     total: int = 0
     processed: int = 0
     failed: int = 0
+    skipped: int = 0
     current_file: str = ""
     last_error: str | None = None
 
@@ -47,6 +72,7 @@ class AiProgress:
             "total": self.total,
             "processed": self.processed,
             "failed": self.failed,
+            "skipped": self.skipped,
             "current_file": self.current_file,
             "last_error": self.last_error,
         }
@@ -69,6 +95,8 @@ class AiPipelineManager:
         self.clip_engine = clip_engine
         self.ocr_engine = ocr_engine
         self.vector_index = vector_index
+        self.ocr_queue = PhotoOcrQueue(settings.db_path, ocr_engine)
+        self._stop = threading.Event()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ai-stage2")
         self._lock = threading.RLock()
         self._progress = AiProgress()
@@ -101,7 +129,9 @@ class AiPipelineManager:
         return snapshot
 
     def shutdown(self) -> None:
+        self._stop.set()
         self._executor.shutdown(wait=False, cancel_futures=True)
+        self.ocr_queue.shutdown()
 
     def _run_job(
         self,
@@ -122,11 +152,11 @@ class AiPipelineManager:
                 ph = ",".join("?" for _ in asset_ids)
                 rows = conn.execute(
                     f"""
-                    SELECT a.*, pd.latitude, pd.longitude, pd.province, pd.city, pd.camera_model
+                    SELECT a.*, pd.latitude, pd.longitude, pd.province, pd.city, pd.camera_model, pd.ocr_text
                     FROM assets a
                     LEFT JOIN photo_details pd ON pd.asset_id = a.id
                     LEFT JOIN media_sources ms ON ms.id = a.source_id
-                    WHERE a.id IN ({ph}) AND a.is_missing = 0
+                    WHERE a.id IN ({ph}) AND a.is_missing = 0 AND a.media_type = 'photo'
                       AND COALESCE(a.is_locked, 0) = 0 AND COALESCE(ms.is_locked, 0) = 0
                     """,
                     asset_ids,
@@ -153,7 +183,7 @@ class AiPipelineManager:
 
                 rows = conn.execute(
                     f"""
-                    SELECT a.*, pd.latitude, pd.longitude, pd.province, pd.city, pd.camera_model
+                    SELECT a.*, pd.latitude, pd.longitude, pd.province, pd.city, pd.camera_model, pd.ocr_text
                     FROM assets a
                     LEFT JOIN photo_details pd ON pd.asset_id = a.id
                     LEFT JOIN media_sources ms ON ms.id = a.source_id
@@ -179,38 +209,75 @@ class AiPipelineManager:
                 for sub in cat.get("children", [])
             ]
 
-            for idx, row in enumerate(rows, start=1):
+            batched_clip = isinstance(self.clip_engine, ClipEngine)
+            clip_available = batched_clip and bool(rows) and self.clip_engine.ensure_loaded()
+            for offset in range(0, len(rows), 4):
+                if self._stop.is_set():
+                    break
+                chunk = rows[offset : offset + 4]
+                decoded = {}
+                errors = {}
+                for row in chunk:
+                    version = indexed_file_version(row)
+                    if version is None:
+                        continue
+                    try:
+                        image = inference_image(Path(row["current_path"]), 2400)
+                        decoded[row["id"]] = (version, image)
+                    except Exception as exc:
+                        errors[row["id"]] = (version, exc)
+
+                vectors = self.clip_engine.encode_images([image for _, image in decoded.values()]) if clip_available else ()
+                embeddings = dict(zip(decoded, vectors))
+                for row in chunk:
+                    if self._stop.is_set():
+                        break
+                    asset_id = row["id"]
+                    with self._lock:
+                        self._progress.current_file = row["file_name"]
+                    work = decoded.get(asset_id)
+                    failure = errors.get(asset_id)
+                    try:
+                        if failure is not None:
+                            raise failure[1]
+                        stored = bool(work and self.analyze_single_row(
+                            conn=conn,
+                            row=row,
+                            version=work[0],
+                            image=work[1],
+                            clip_vec=embeddings.get(asset_id) if batched_clip
+                                else self.clip_engine.encode_image(Path(row["current_path"])),
+                            taxonomy_tree=taxonomy_tree,
+                            node_cache=node_cache,
+                            vlm_config=vlm_config,
+                            candidate_paths=candidate_paths,
+                        ))
+                        with self._lock:
+                            if stored:
+                                self._progress.processed += 1
+                            else:
+                                self._progress.skipped += 1
+                    except Exception as exc:
+                        conn.rollback()
+                        node_cache.clear()
+                        version = work[0] if work else failure[0] if failure else None
+                        conn.execute("BEGIN IMMEDIATE")
+                        with conn:
+                            current = unlocked_photo(conn, asset_id)
+                            if current is not None and current["sha256"] == row["sha256"] and indexed_file_version(current) == version:
+                                conn.execute(
+                                    "UPDATE assets SET analysis_status = 'failed', analysis_error = ? WHERE id = ?",
+                                    (str(exc), asset_id),
+                                )
+                        with self._lock:
+                            self._progress.failed += 1
+                            self._progress.last_error = f"{row['file_name']}: {exc}"
                 with self._lock:
-                    self._progress.current_file = row["file_name"]
-                try:
-                    self.analyze_single_row(
-                        conn=conn,
-                        row=row,
-                        taxonomy_tree=taxonomy_tree,
-                        node_cache=node_cache,
-                        vlm_config=vlm_config,
-                        candidate_paths=candidate_paths,
-                    )
-                    with self._lock:
-                        self._progress.processed += 1
-                except Exception as exc:
-                    conn.execute(
-                        "UPDATE assets SET analysis_status = 'failed', analysis_error = ? WHERE id = ?",
-                        (str(exc), row["id"]),
-                    )
-                    conn.commit()
-                    with self._lock:
-                        self._progress.failed += 1
-                        self._progress.last_error = f"{row['file_name']}: {exc}"
+                    snap = self._progress.to_dict()
+                event_bus.publish_sync("analysis.stage2_progress", snap)
+                event_bus.publish_sync("analysis.ocr_progress", ocr_counts(conn))
 
-                if idx % 2 == 0 or idx == len(rows):
-                    conn.commit()
-                    with self._lock:
-                        snap = self._progress.to_dict()
-                    event_bus.publish_sync("analysis.stage2_progress", snap)
-
-            conn.commit()
-            if self._progress.processed > 0:
+            if self._progress.processed > 0 and not self._stop.is_set():
                 recluster_people_faces(conn)
         finally:
             conn.close()
@@ -226,33 +293,49 @@ class AiPipelineManager:
         *,
         conn: sqlite3.Connection,
         row: sqlite3.Row,
+        version: tuple[int, int],
+        image: Image.Image,
+        clip_vec: list[float] | None,
         taxonomy_tree: list[dict[str, Any]],
         node_cache: dict[tuple[str, ...], str | None],
         vlm_config: dict[str, Any] | None = None,
         candidate_paths: list[str] | None = None,
-    ) -> None:
-        """Execute Stage-2 faces, CLIP vectors, OCR, and subject-weight resolution for one asset."""
+    ) -> bool:
+        """Compute face/CLIP classification, then enqueue OCR in the same commit."""
         fpath = Path(row["current_path"])
-        if not fpath.exists():
-            return
-
         asset_id = row["id"]
+        face_input = image if isinstance(self.face_engine, FaceEngine) else fpath
+        faces = self.face_engine.detect_and_embed(face_input)
+        face_inference_ok = not self.face_engine.status().get("last_error")
+        clip_scores = self.clip_engine.score_taxonomy_prompts(clip_vec, taxonomy_tree) if clip_vec is not None else {}
 
-        # 1. Face detection + crop + clustering (run inference BEFORE acquiring SQLite write lock)
-        faces = self.face_engine.detect_and_embed(fpath)
-        clip_vec = self.clip_engine.encode_image(fpath)
-        clip_scores = (
-            self.clip_engine.score_taxonomy_prompts(clip_vec, taxonomy_tree)
-            if clip_vec is not None
-            else {}
-        )
-        ocr_text = self.ocr_engine.extract_text(fpath)
+        # Optional network inference must finish before taking the database write lock.
+        vlm_res = None
+        if vlm_config and vlm_config.get("enabled"):
+            decision = resolve_dominant_subject(
+                fast_meta=_fast_metadata(row), faces=faces, clip_scores=clip_scores,
+                ocr_text=row["ocr_text"],
+            )
+            if decision.confidence < 0.86 and indexed_file_version(row) == version:
+                vlm_res = refine_with_vlm(
+                    image_path=fpath, vlm_config=vlm_config, candidate_categories=candidate_paths or [],
+                )
+
+        if self._stop.is_set():
+            return False
+        conn.execute("BEGIN IMMEDIATE")
+        current = unlocked_photo(conn, asset_id)
+        if current is None or current["sha256"] != row["sha256"] or indexed_file_version(current) != version:
+            conn.rollback()
+            return False
+        row = current
 
         old_face_ids = [
             r["id"]
             for r in conn.execute("SELECT id FROM asset_faces WHERE asset_id = ?", (asset_id,)).fetchall()
         ]
-        conn.execute("DELETE FROM asset_faces WHERE asset_id = ?", (asset_id,))
+        if face_inference_ok:
+            conn.execute("DELETE FROM asset_faces WHERE asset_id = ?", (asset_id,))
         matched_labels: list[str] = []
         seen_person_ids: set[str] = set()
         img_w = int(row["width"] or 0)
@@ -267,7 +350,7 @@ class AiPipelineManager:
                 exclude_person_ids=None if is_collage else seen_person_ids,
             )
             seen_person_ids.add(person_id)
-            crop_path = self.face_engine.save_face_crop(fpath, face, face_id)
+            crop_path = self.face_engine.save_face_crop(face_input, face, face_id)
             if old_face_ids:
                 ph_old = ",".join("?" for _ in old_face_ids)
                 conn.execute(
@@ -313,65 +396,40 @@ class AiPipelineManager:
                 """,
                 (asset_id, DEFAULT_CLIP_MODEL, len(clip_vec), vec_blob),
             )
-            self.vector_index.upsert_vector(asset_id, clip_vec)
 
         # 4. Dominant subject conflict resolution
-        fast_meta = FastMetadataResult(
-            sha256=row["sha256"] or "",
-            perceptual_hash=row["perceptual_hash"],
-            blur_score=row["blur_score"],
-            width=row["width"],
-            height=row["height"],
-            triage_disposition=TriageDisposition(row["triage_status"])
-            if row["triage_status"] in {"normal", "junk_suspected"}
-            else TriageDisposition.NORMAL,
-            junk_reason=row["junk_reason"],
-            detail_fields={
-                "camera_model": row["camera_model"],
-                "latitude": row["latitude"],
-                "longitude": row["longitude"],
-                "province": row["province"],
-                "city": row["city"],
-            },
-        )
         decision = resolve_dominant_subject(
-            fast_meta=fast_meta,
+            fast_meta=_fast_metadata(row),
             faces=faces,
             clip_scores=clip_scores,
-            ocr_text=ocr_text,
+            ocr_text=row["ocr_text"],
             matched_people_labels=matched_labels,
         )
 
-        # 5. Optional VLM refinement when enabled & confidence is below 0.86
-        if vlm_config and vlm_config.get("enabled") and decision.confidence < 0.86:
-            vlm_res = refine_with_vlm(
-                image_path=fpath,
-                vlm_config=vlm_config,
-                candidate_categories=candidate_paths or [],
-            )
-            if vlm_res and vlm_res.get("category") and vlm_res.get("subcategory"):
-                allowed_roots = {"人像", "地点", "风景", "生活"}
-                cat_name = str(vlm_res["category"]).strip()
-                sub_name = str(vlm_res["subcategory"]).strip()[:16]
-                if cat_name in allowed_roots and sub_name:
-                    vlm_path = ("照片", cat_name, sub_name)
-                    if ensure_node_by_path(conn, vlm_path):
-                        decision.suggested_node_path = vlm_path
-                        decision.reason = str(vlm_res.get("reason") or decision.reason)
-                        decision.confidence = 0.90
-                        scene_tag = str(vlm_res.get("scene_tag") or "").strip()
-                        if scene_tag:
+        if vlm_res and vlm_res.get("category") and vlm_res.get("subcategory"):
+            allowed_roots = {"人像", "地点", "风景", "生活"}
+            cat_name = str(vlm_res["category"]).strip()
+            sub_name = str(vlm_res["subcategory"]).strip()[:16]
+            if cat_name in allowed_roots and sub_name:
+                vlm_path = ("照片", cat_name, sub_name)
+                if ensure_node_by_path(conn, vlm_path):
+                    decision.suggested_node_path = vlm_path
+                    decision.reason = str(vlm_res.get("reason") or decision.reason)
+                    decision.confidence = 0.90
+                    scene_tag = str(vlm_res.get("scene_tag") or "").strip()
+                    if scene_tag:
+                        decision.tags.append(
+                            TagCandidate(dimension="scene", value=scene_tag, confidence=0.9, source="vlm")
+                        )
+                    for extra_tag in (vlm_res.get("tags") or [])[:4]:
+                        t_str = str(extra_tag).strip()
+                        if t_str:
                             decision.tags.append(
-                                TagCandidate(dimension="scene", value=scene_tag, confidence=0.9, source="vlm")
+                                TagCandidate(dimension="semantic", value=t_str, confidence=0.88, source="vlm")
                             )
-                        for extra_tag in (vlm_res.get("tags") or [])[:4]:
-                            t_str = str(extra_tag).strip()
-                            if t_str:
-                                decision.tags.append(
-                                    TagCandidate(dimension="semantic", value=t_str, confidence=0.88, source="vlm")
-                                )
-                        if vlm_res.get("is_junk") is True:
-                            decision.is_receipt_junk = True
+                    if vlm_res.get("is_junk") is True:
+                        decision.is_receipt_junk = True
+
 
         if decision.suggested_node_path not in node_cache:
             node_cache[decision.suggested_node_path] = ensure_node_by_path(
@@ -428,15 +486,13 @@ class AiPipelineManager:
             UPDATE photo_details
             SET has_faces = ?,
                 face_count = ?,
-                dominant_subject = ?,
-                ocr_text = ?
+                dominant_subject = ?
             WHERE asset_id = ?
             """,
             (
-                1 if len(faces) > 0 else 0,
-                len(faces),
+                int(bool(faces) if face_inference_ok else bool(row["face_count"])),
+                len(faces) if face_inference_ok else row["face_count"],
                 decision.dominant_subject.value,
-                ocr_text,
                 asset_id,
             ),
         )
@@ -450,5 +506,14 @@ class AiPipelineManager:
                 (uuid.uuid4().hex, asset_id, tag.dimension, tag.value, tag.confidence, tag.source),
             )
 
+        if self._stop.is_set() or indexed_file_version(row) != version:
+            conn.rollback()
+            node_cache.clear()
+            return False
+        self.ocr_queue.enqueue(conn, row, version, image)
         sync_asset_fts(conn, asset_id)
         conn.commit()
+        if clip_vec is not None:
+            self.vector_index.upsert_vector(asset_id, clip_vec)
+        self.ocr_queue.notify()
+        return True

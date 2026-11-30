@@ -12,7 +12,9 @@ os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
+
+from app.plugins.photo.inference_image import inference_image
 
 
 def _extract_tensor(out: Any) -> Any:
@@ -102,27 +104,49 @@ class ClipEngine:
                 return False
 
     def encode_image(self, image_path: Path) -> list[float] | None:
+        return self.encode_images([image_path])[0]
+
+    def encode_images(self, sources: list[Path | Image.Image]) -> list[list[float] | None]:
+        results: list[list[float] | None] = [None] * len(sources)
+        if not sources:
+            return results
         if not self.ensure_loaded():
-            return None
-        try:
-            import torch
+            return results
+        for offset in range(0, len(sources), 4):
+            batch = []
+            indices = []
+            for index in range(offset, min(offset + 4, len(sources))):
+                try:
+                    batch.append(inference_image(sources[index], 640))
+                    indices.append(index)
+                except (OSError, ValueError) as exc:
+                    self._last_error = str(exc)
+            if not batch:
+                continue
+            try:
+                vectors = self._encode_batch(batch)
+            except Exception as exc:
+                self._last_error = str(exc)
+                vectors = []
+            if not vectors and len(batch) > 1:
+                for image in batch:
+                    try:
+                        vectors.append(self._encode_batch([image])[0])
+                    except Exception as exc:
+                        self._last_error = str(exc)
+                        vectors.append(None)
+            for index, vector in zip(indices, vectors):
+                results[index] = vector
+        return results
 
-            with Image.open(image_path) as raw:
-                img = ImageOps.exif_transpose(raw)
-                if img.mode != "RGB":
-                    img = img.convert("RGB")
-                img.thumbnail((640, 640), Image.Resampling.BILINEAR)
-                inputs = self._processor(images=img, return_tensors="pt").to(self._device)
+    def _encode_batch(self, images: list[Image.Image]) -> list[list[float]]:
+        import torch
 
-            with torch.no_grad():
-                raw_feats = self._model.get_image_features(**inputs)
-                feats = _extract_tensor(raw_feats)
-                feats = feats / feats.norm(dim=-1, keepdim=True)
-            vec = feats[0].detach().cpu().numpy().astype(np.float32)
-            return [float(v) for v in vec]
-        except Exception as exc:
-            self._last_error = str(exc)
-            return None
+        with self._lock, torch.inference_mode():
+            inputs = self._processor(images=images, return_tensors="pt").to(self._device)
+            feats = _extract_tensor(self._model.get_image_features(**inputs))
+            feats = feats / feats.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+            return feats.detach().cpu().float().tolist()
 
     def encode_text(self, text: str) -> list[float] | None:
         cleaned = text.strip()
@@ -135,14 +159,12 @@ class ClipEngine:
         try:
             import torch
 
-            inputs = self._processor(text=[cleaned], padding=True, return_tensors="pt").to(
-                self._device
-            )
-            with torch.no_grad():
+            with self._lock, torch.inference_mode():
+                inputs = self._processor(text=[cleaned], padding=True, return_tensors="pt").to(self._device)
                 raw_feats = self._model.get_text_features(**inputs)
                 feats = _extract_tensor(raw_feats)
-                feats = feats / feats.norm(dim=-1, keepdim=True)
-            vec = feats[0].detach().cpu().numpy().astype(np.float32)
+                feats = feats / feats.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+                vec = feats[0].detach().cpu().numpy().astype(np.float32)
             self._text_cache[cleaned] = vec
             return [float(v) for v in vec]
         except Exception as exc:

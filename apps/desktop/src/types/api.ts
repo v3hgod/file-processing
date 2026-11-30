@@ -80,6 +80,7 @@ export interface AiStatus {
     total: number;
     processed: number;
     failed: number;
+    skipped?: number;
     current_file: string;
     last_error: string | null;
   };
@@ -87,6 +88,9 @@ export interface AiStatus {
     pending_stage2: number;
     done_stage2: number;
     indexed_vectors: number;
+    ocr_pending?: number;
+    ocr_ready?: number;
+    ocr_failed?: number;
   };
   engines: {
     face: { loaded: boolean; provider: string; last_error: string | null };

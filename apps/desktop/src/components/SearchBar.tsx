@@ -27,6 +27,7 @@ interface SearchBarProps {
   onOpenQuickOrganize: () => void;
   onOpenRename: () => void;
   onTriggerAi: () => void;
+  onRetryOcr: () => void;
   onOpenVlmModal: () => void;
   hasSources: boolean;
 }
@@ -89,12 +90,15 @@ export function SearchBar({
   onOpenQuickOrganize,
   onOpenRename,
   onTriggerAi,
+  onRetryOcr,
   onOpenVlmModal,
   hasSources,
 }: SearchBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const aiProgress = aiStatus?.progress;
   const pendingStage2 = aiStatus?.counts.pending_stage2 ?? 0;
+  const pendingOcr = aiStatus?.counts.ocr_pending ?? 0;
+  const failedOcr = aiStatus?.counts.ocr_failed ?? 0;
   const hasNewUpdate = Boolean(updateResult?.has_newer_version && !updateResult?.is_ignored);
   const meta = VIEW_HEADERS[activeView];
   const supportsSearch = Boolean(meta.searchPlaceholder);
@@ -180,8 +184,19 @@ export function SearchBar({
         )}
         {aiProgress?.is_running && (
           <span className="scan-banner">
-            AI 识别 {aiProgress.processed}/{aiProgress.total}
+            人脸与场景 {aiProgress.processed + aiProgress.failed + (aiProgress.skipped ?? 0)}/{aiProgress.total}
           </span>
+        )}
+        {pendingOcr > 0 && (
+          <span className="scan-banner" title="等待图中文字识别，包含仍受锁定保护的任务">
+            文字待识别 {pendingOcr}
+          </span>
+        )}
+        {failedOcr > 0 && (
+          <button type="button" className="btn" onClick={onRetryOcr}
+            title={aiStatus?.engines.ocr.last_error ?? '重试未完成的图中文字识别'}>
+            重试文字识别 ({failedOcr})
+          </button>
         )}
         <button
           type="button"
