@@ -13,6 +13,10 @@ extraResources:
   - from: ../../backend/dist/organizer-sidecar
     to: backend
 asar: true
+electronLanguages:
+  - zh-CN
+  - en-US
+compression: maximum
 win:
   target:
     - target: nsis

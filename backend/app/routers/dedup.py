@@ -14,6 +14,8 @@ from app.services.dedup_service import (
     auto_dedup_execute,
     get_dedup_settings,
     list_duplicate_groups,
+    list_recoverable_assets,
+    trash_junk_assets,
 )
 
 router = APIRouter(prefix="/api/dedup", tags=["dedup"])
@@ -23,6 +25,11 @@ class TriageUpdateRequest(BaseModel):
     asset_ids: list[str] = Field(..., min_length=1)
     triage_status: str = Field(..., pattern="^(normal|junk_confirmed|ignored)$")
     junk_reason: str | None = None
+
+
+class TrashJunkRequest(BaseModel):
+    asset_ids: list[str] = Field(..., min_length=1)
+    delete_mode: str = Field(default="trash", pattern="^(trash|permanent)$")
 
 
 class DeletePairItem(BaseModel):
@@ -108,3 +115,24 @@ def update_triage(payload: TriageUpdateRequest, request: Request) -> dict[str, A
             junk_reason=payload.junk_reason,
         )
     return {"updated": updated, "triage_status": payload.triage_status}
+
+
+@router.post("/trash-junk")
+def api_trash_junk(payload: TrashJunkRequest, request: Request) -> dict[str, Any]:
+    settings = request.app.state.settings
+    with get_db_connection(settings.db_path) as conn:
+        try:
+            return trash_junk_assets(
+                conn,
+                asset_ids=payload.asset_ids,
+                delete_mode=payload.delete_mode,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/recoverable")
+def api_list_recoverable(request: Request) -> dict[str, Any]:
+    settings = request.app.state.settings
+    with get_db_connection(settings.db_path) as conn:
+        return list_recoverable_assets(conn)

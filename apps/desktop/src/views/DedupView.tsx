@@ -3,13 +3,19 @@ import {
   AlertTriangle,
   CheckCircle2,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Trash2,
   Zap,
 } from 'lucide-react';
 import { api, buildThumbUrl } from '../api/client';
-import type { DedupGroupsResponse, DedupSettings, DuplicateGroup } from '../types/api';
+import type {
+  DedupGroupsResponse,
+  DedupSettings,
+  DuplicateGroup,
+  RecoverableAssetItem,
+} from '../types/api';
 
 interface DedupViewProps {
   refreshTrigger: number;
@@ -37,7 +43,9 @@ export function DedupView({ refreshTrigger, onChanged }: DedupViewProps) {
     auto_scope: 'exact_only',
     delete_mode: 'trash',
   });
-  const [tab, setTab] = useState<'all' | 'exact' | 'similar'>('all');
+  const [tab, setTab] = useState<'all' | 'exact' | 'similar' | 'recoverable'>('all');
+  const [recoverable, setRecoverable] = useState<RecoverableAssetItem[]>([]);
+  const [selectedRecoverIds, setSelectedRecoverIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [cleaning, setCleaning] = useState(false);
   const [confirmPermanent, setConfirmPermanent] = useState(false);
@@ -53,12 +61,15 @@ export function DedupView({ refreshTrigger, onChanged }: DedupViewProps) {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [groupsRes, settingsRes] = await Promise.all([
+      const [groupsRes, settingsRes, recRes] = await Promise.all([
         api.getDedupGroups(6),
         api.getDedupSettings(),
+        api.getRecoverableDedupAssets(),
       ]);
       setData(groupsRes);
       setSettings(settingsRes);
+      setRecoverable(recRes.items);
+      setSelectedRecoverIds([]);
     } finally {
       setLoading(false);
     }
@@ -382,16 +393,149 @@ export function DedupView({ refreshTrigger, onChanged }: DedupViewProps) {
           >
             连拍相似 ({similarGroups.length})
           </button>
+          <button
+            type="button"
+            className={`triage-tab ${tab === 'recoverable' ? 'active' : ''}`}
+            onClick={() => setTab('recoverable')}
+            title="查看误标记为待清理重复/杂图/忽略的照片，支持一键恢复为正常照片"
+          >
+            待恢复 / 已忽略 ({recoverable.length})
+          </button>
         </div>
 
         <div style={{ fontSize: 12, color: '#64748b', display: 'flex', alignItems: 'center', gap: 6 }}>
           <ShieldCheck size={14} color="#059669" />
-          <span>删除前实时核验磁盘大小与内容指纹，主图始终锁定保留</span>
+          <span>删除前实时核验磁盘大小与内容指纹，已进回收站可在 Windows 回收站还原后重新扫描</span>
         </div>
       </div>
 
-      {/* 重复组对比列表 */}
-      {shownGroups.length === 0 ? (
+      {/* 误标恢复 / 重复组对比列表 */}
+      {tab === 'recoverable' ? (
+        recoverable.length === 0 ? (
+          <div className="empty-state" style={{ background: '#fff', borderRadius: 14, border: '1px solid #e2e8f0' }}>
+            <CheckCircle2 size={32} color="#10b981" />
+            <div style={{ fontWeight: 700, fontSize: 15, color: '#1d1d1f' }}>
+              暂无已忽略或待清理照片
+            </div>
+            <div style={{ fontSize: 12.5, color: '#6e6e73', maxWidth: 480, lineHeight: 1.6 }}>
+              所有图库照片目前均处于「正常」状态；若你先前已通过「移至系统回收站」清理过文件，可前往 Windows 桌面「回收站」右键点击「还原」，随后回软件点击顶部「扫描」即可恢复。
+            </div>
+          </div>
+        ) : (
+          <div
+            style={{
+              background: '#fff',
+              borderRadius: 14,
+              border: '1px solid rgba(0,0,0,0.08)',
+              padding: 16,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+              <div style={{ fontSize: 13, color: '#1d1d1f' }}>
+                <strong>共 {recoverable.length} 张非正常状态照片</strong>（含审核台标为待清理重复、杂图预审、已忽略）
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() =>
+                    setSelectedRecoverIds(
+                      selectedRecoverIds.length === recoverable.length ? [] : recoverable.map((r) => r.id),
+                    )
+                  }
+                >
+                  {selectedRecoverIds.length === recoverable.length ? '取消全选' : '全选本页'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={async () => {
+                    const ids = selectedRecoverIds.length > 0 ? selectedRecoverIds : recoverable.map((r) => r.id);
+                    await api.triageAssets(ids, 'normal');
+                    await Promise.all([loadData(), onChanged()]);
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  {selectedRecoverIds.length > 0
+                    ? `恢复所选 (${selectedRecoverIds.length}) 为正常`
+                    : '全部恢复为正常照片'}
+                </button>
+              </div>
+            </div>
+
+            <div className="photo-grid">
+              {recoverable.map((item) => {
+                const checked = selectedRecoverIds.includes(item.id);
+                return (
+                  <div
+                    key={item.id}
+                    onClick={() =>
+                      setSelectedRecoverIds((prev) =>
+                        prev.includes(item.id) ? prev.filter((x) => x !== item.id) : [...prev, item.id],
+                      )
+                    }
+                    style={{
+                      borderRadius: 12,
+                      border: checked ? '2px solid #0071e3' : '1px solid rgba(0,0,0,0.1)',
+                      background: checked ? '#eef6ff' : '#fff',
+                      overflow: 'hidden',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ position: 'relative', height: 140, background: '#f2f2f7' }}>
+                      <img
+                        src={buildThumbUrl(item.id)}
+                        alt={item.file_name}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                      />
+                      <span
+                        style={{
+                          position: 'absolute',
+                          top: 8,
+                          left: 8,
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          background: 'rgba(29,29,31,0.78)',
+                          color: '#fff',
+                        }}
+                      >
+                        {item.triage_status === 'junk_confirmed'
+                          ? '待清理确认'
+                          : item.triage_status === 'ignored'
+                            ? '已忽略'
+                            : '杂图预审'}
+                      </span>
+                    </div>
+                    <div style={{ padding: '8px 10px', fontSize: 11.5, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      <div style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {item.file_name}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ height: 28, fontSize: 11.5, justifyContent: 'center' }}
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          await api.triageAssets([item.id], 'normal');
+                          await Promise.all([loadData(), onChanged()]);
+                        }}
+                      >
+                        <RotateCcw size={12} />
+                        恢复为正常
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )
+      ) : shownGroups.length === 0 ? (
         <div className="empty-state" style={{ background: '#fff', borderRadius: 14, border: '1px solid #e2e8f0' }}>
           <Sparkles size={32} color="#10b981" />
           <div style={{ fontWeight: 700, fontSize: 15, color: '#0f172a' }}>
@@ -447,15 +591,49 @@ export function DedupView({ refreshTrigger, onChanged }: DedupViewProps) {
                     </span>
                   </div>
 
-                  <button
-                    type="button"
-                    className="btn btn-amber"
-                    disabled={cleaning}
-                    onClick={() => void handleCleanSingleGroup(group)}
-                  >
-                    <Trash2 size={14} />
-                    清理本组 {group.items.length - 1} 张副本
-                  </button>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    {group.items.some((i) => i.triage_status !== 'normal') && (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={cleaning}
+                        onClick={async () => {
+                          await api.triageAssets(
+                            group.items.map((i) => i.id),
+                            'normal',
+                          );
+                          await Promise.all([loadData(), onChanged()]);
+                        }}
+                      >
+                        <RotateCcw size={14} />
+                        全部恢复为正常
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={cleaning}
+                      onClick={async () => {
+                        await api.triageAssets(
+                          group.items.map((i) => i.id),
+                          'ignored',
+                        );
+                        await Promise.all([loadData(), onChanged()]);
+                      }}
+                      title="本组都是不同好照片，跳过不再提示去重（可在「待恢复/已忽略」中随时撤销）"
+                    >
+                      全部保留（跳过此组）
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-amber"
+                      disabled={cleaning}
+                      onClick={() => void handleCleanSingleGroup(group)}
+                    >
+                      <Trash2 size={14} />
+                      清理本组 {group.items.length - 1} 张副本
+                    </button>
+                  </div>
                 </div>
 
                 <div

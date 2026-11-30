@@ -1,6 +1,6 @@
 [project]
 name = "file-organizer-backend"
-version = "0.2.0"
+version = "0.2.1"
 description = "Local multimodal file organizer FastAPI sidecar (Phase 1: Photo module)"
 requires-python = ">=3.12"
 dependencies = [

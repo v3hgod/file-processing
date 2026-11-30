@@ -23,4 +23,9 @@ contextBridge.exposeInMainWorld('organizerBridge', {
     ipcRenderer.on('sidecar:status', listener);
     return () => ipcRenderer.removeListener('sidecar:status', listener);
   },
+  onMenuAction: (cb: (action: string) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, action: string) => cb(action);
+    ipcRenderer.on('app:menuAction', listener);
+    return () => ipcRenderer.removeListener('app:menuAction', listener);
+  },
 });

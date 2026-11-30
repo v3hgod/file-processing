@@ -67,7 +67,22 @@ def resolve_dominant_subject(
             if label and not label.startswith("未命名人物"):
                 tags.append(TagCandidate(dimension="portrait", value=label, source="face"))
 
-    # Add top semantic tags across landscape / life / location dimensions regardless of physical path
+    # Determine overall visual winner before adding secondary cross-dimension CLIP tags
+    overall_best_key, overall_best_score = max(
+        clip_scores.items(), key=lambda kv: float(kv[1]), default=("", 0.0)
+    )
+    overall_best_score = float(overall_best_score)
+    indoor_or_doc_keys = {
+        "地点/工作场所",
+        "地点/居家环境",
+        "生活/截图与票据",
+        "生活/美食",
+        "生活/日常随拍",
+        "人像/证件照",
+    }
+
+    # Add top semantic tags across landscape / life dimensions ONLY when competitively relevant
+    # (prevents bright indoor windows/screens from picking up false "海滨日落" tags)
     best_landscape_sub, best_landscape_score = _best_subcategory(
         clip_scores,
         ("风景",),
@@ -89,7 +104,17 @@ def resolve_dominant_subject(
         default_sub="自拍",
     )
 
-    if best_landscape_score >= 0.22:
+    is_junk_pre = fast_meta.triage_disposition == TriageDisposition.JUNK_SUSPECTED
+    if (
+        not is_junk_pre
+        and best_landscape_score >= 0.27
+        and best_landscape_score >= overall_best_score - 0.02
+        and not (
+            overall_best_key in indoor_or_doc_keys
+            and best_landscape_score < overall_best_score
+            and best_landscape_score < 0.36
+        )
+    ):
         tags.append(
             TagCandidate(
                 dimension="landscape",
@@ -98,7 +123,11 @@ def resolve_dominant_subject(
                 source="clip",
             )
         )
-    if best_life_score >= 0.22:
+    if (
+        not is_junk_pre
+        and best_life_score >= 0.25
+        and best_life_score >= overall_best_score - 0.03
+    ):
         tags.append(
             TagCandidate(
                 dimension="life",
@@ -132,39 +161,53 @@ def resolve_dominant_subject(
             is_receipt_junk=True,
         )
 
-    # 2. Dominant portrait check (clear face area ratio OR multi-face group)
+    # 2. Dominant portrait check (clear face area ratio, group total area, or masked close-up portrait CLIP)
     valid_faces = [f for f in faces if f.det_score >= portrait_min_det]
     max_face_area = max((f.area_ratio for f in valid_faces), default=0.0)
+    total_face_area = sum(f.area_ratio for f in valid_faces)
+    has_clip_portrait = best_portrait_score >= 0.24 and best_portrait_score > max(
+        best_landscape_score, best_location_score, best_life_score
+    )
 
-    if valid_faces and (
-        max_face_area >= portrait_min_area
-        or (len(valid_faces) >= 2 and max_face_area >= landscape_max_face)
-        or (best_portrait_score > max(best_landscape_score, best_location_score) + 0.05)
-    ):
-        tags.append(TagCandidate(dimension="portrait", value="人像", source="face"))
+    if (
+        valid_faces
+        and (
+            max_face_area >= 0.032
+            or total_face_area >= 0.045
+            or (len(valid_faces) >= 2 and total_face_area >= 0.024)
+            or (best_portrait_score > max(best_landscape_score, best_location_score) + 0.04)
+        )
+    ) or has_clip_portrait:
+        tags.append(TagCandidate(dimension="portrait", value="人像", source="face" if valid_faces else "clip"))
         if len(valid_faces) >= 3:
             sub = "多人合影"
-        elif len(valid_faces) == 1 and max_face_area >= 0.16:
+        elif (len(valid_faces) == 1 and max_face_area >= 0.14) or best_portrait_sub == "自拍":
             sub = "自拍"
-        elif best_portrait_score >= 0.24:
+        elif best_portrait_score >= 0.22:
             sub = best_portrait_sub
         else:
             sub = "多人合影" if len(valid_faces) >= 2 else "自拍"
+        tags.append(TagCandidate(dimension="portrait", value=sub, source="clip" if not valid_faces else "face"))
 
         loc_note = f"（拍摄地：{city or province}）" if (city or province) else ""
+        reason_text = (
+            f"检测到 {len(valid_faces)} 张清晰人脸，主脸占比 {max_face_area:.1%}{loc_note}"
+            if valid_faces
+            else f"语义识别以「{sub}」人像主体为主{loc_note}"
+        )
         return SubjectDecision(
             dominant_subject=DominantSubject.PORTRAIT,
             suggested_node_path=("照片", "人像", sub),
-            reason=f"检测到 {len(valid_faces)} 张清晰人脸，主脸占比 {max_face_area:.1%}{loc_note}",
-            confidence=round(min(0.96, 0.72 + max_face_area), 3),
+            reason=reason_text,
+            confidence=round(min(0.96, 0.72 + max(max_face_area, best_portrait_score * 0.4)), 3),
             tags=tags,
         )
 
     # 3. Dominant landscape check (no major face, high scenic CLIP score)
     if max_face_area < landscape_max_face and (
-        best_landscape_score >= best_life_score + 0.03
-        and best_landscape_score >= best_location_score
-        and best_landscape_score >= 0.22
+        best_landscape_score >= best_life_score + 0.02
+        and best_landscape_score >= best_location_score - 0.02
+        and best_landscape_score >= 0.20
     ):
         loc_note = f"（拍摄地：{city or province}）" if (city or province) else ""
         return SubjectDecision(
@@ -175,19 +218,20 @@ def resolve_dominant_subject(
             tags=tags,
         )
 
-    # 4. Dominant location/landmark check (city street / travel check-in / GPS)
+    # 4. Dominant location/city check (prefecture-level city first: 地级市导向)
     if (
         city
         or province
-        or (best_location_score >= 0.24 and best_location_score >= best_life_score)
+        or (best_location_score >= 0.23 and best_location_score >= best_life_score)
     ):
-        sub = best_location_sub if best_location_score >= 0.24 else "旅行足迹"
+        prefecture_city = city or province
+        sub = prefecture_city if prefecture_city else (best_location_sub if best_location_score >= 0.23 else "旅行足迹")
         place_desc = f"{province or ''} {city or ''}".strip() or sub
         return SubjectDecision(
             dominant_subject=DominantSubject.LOCATION,
             suggested_node_path=("照片", "地点", sub),
-            reason=f"地理定位与地标特征显著：{place_desc}",
-            confidence=round(min(0.92, 0.65 + best_location_score * 0.5), 3),
+            reason=f"按地级市位置归类：{place_desc}",
+            confidence=round(min(0.92, 0.68 + best_location_score * 0.5), 3),
             tags=tags,
         )
 

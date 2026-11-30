@@ -32,15 +32,35 @@ class BatchAssignNodeRequest(BaseModel):
     triage_status: str | None = None
 
 
+class LockAssetRequest(BaseModel):
+    is_locked: bool
+
+
+class BatchLockAssetsRequest(BaseModel):
+    asset_ids: list[str] = Field(..., min_length=1)
+    is_locked: bool
+
+
 def query_assets_shared(
     conn: sqlite3.Connection,
     *,
     node_id: str | None = None,
     album_id: str | None = None,
     person_id: str | None = None,
+    person_ids: list[str] | None = None,
+    source_id: str | None = None,
+    device: str | None = None,
+    media_kind: str | None = None,
     triage_status: str | None = None,
     dominant_subject: str | None = None,
     city: str | None = None,
+    cities: list[str] | None = None,
+    themes: list[str] | None = None,
+    year: str | None = None,
+    year_month: str | None = None,
+    day: str | None = None,
+    tags: list[str] | None = None,
+    locked_only: bool | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
     q: str | None = None,
@@ -54,6 +74,7 @@ def query_assets_shared(
     joins: list[str] = [
         "LEFT JOIN photo_details pd ON pd.asset_id = a.id",
         "LEFT JOIN taxonomy_nodes tn ON tn.id = a.primary_node_id",
+        "LEFT JOIN media_sources ms ON ms.id = a.source_id",
     ]
 
     if asset_ids_filter is not None:
@@ -78,10 +99,48 @@ def query_assets_shared(
         joins.append("JOIN asset_faces af ON af.asset_id = a.id")
         where.append("af.person_id = ?")
         params.append(person_id)
+    elif person_ids:
+        ph = ",".join("?" for _ in person_ids)
+        where.append(
+            f"EXISTS (SELECT 1 FROM asset_faces af2 WHERE af2.asset_id = a.id AND af2.person_id IN ({ph}))"
+        )
+        params.extend(person_ids)
+
+    if source_id:
+        where.append("a.source_id = ?")
+        params.append(source_id)
+
+    if device:
+        if device == "__unknown__":
+            where.append("(pd.camera_model IS NULL OR pd.camera_model = '')")
+        else:
+            where.append("pd.camera_model = ?")
+            params.append(device)
+
+    if media_kind and media_kind != "all":
+        if media_kind == "screenshot":
+            where.append("(COALESCE(pd.is_screenshot, 0) = 1 OR a.junk_reason = 'screenshot')")
+        elif media_kind == "portrait":
+            where.append("COALESCE(pd.face_count, 0) > 0")
+        elif media_kind == "selfie":
+            where.append(
+                "(a.primary_node_id = 'sub_portrait_selfie' OR EXISTS (SELECT 1 FROM asset_tags st WHERE st.asset_id = a.id AND st.tag_value LIKE '%自拍%'))"
+            )
+        elif media_kind == "long":
+            where.append(
+                "(a.width > 0 AND a.height > 0 AND (CAST(a.height AS REAL) / a.width >= 2.1 OR CAST(a.width AS REAL) / a.height >= 2.4))"
+            )
+        elif media_kind == "animated":
+            where.append("LOWER(a.extension) IN ('.gif', '.webp')")
+        elif media_kind == "photo":
+            where.append("COALESCE(pd.is_screenshot, 0) = 0")
 
     if triage_status and triage_status != "all":
-        where.append("a.triage_status = ?")
-        params.append(triage_status)
+        if triage_status == "junk_suspected":
+            where.append("a.triage_status IN ('junk_suspected', 'junk_confirmed')")
+        else:
+            where.append("a.triage_status = ?")
+            params.append(triage_status)
 
     if dominant_subject:
         where.append("pd.dominant_subject = ?")
@@ -90,6 +149,42 @@ def query_assets_shared(
     if city:
         where.append("(pd.city = ? OR pd.province = ?)")
         params.extend([city, city])
+    elif cities:
+        ph = ",".join("?" for _ in cities)
+        where.append(f"(pd.city IN ({ph}) OR pd.province IN ({ph}))")
+        params.extend([*cities, *cities])
+
+    if themes:
+        ph = ",".join("?" for _ in themes)
+        like_clauses = " OR ".join("a.classification_reason LIKE ?" for _ in themes)
+        where.append(
+            f"(tn.name IN ({ph}) OR EXISTS (SELECT 1 FROM asset_tags tg WHERE tg.asset_id = a.id AND tg.tag_value IN ({ph})) OR {like_clauses})"
+        )
+        params.extend([*themes, *themes, *(f"%{t}%" for t in themes)])
+
+    if year and year != "all":
+        where.append("substr(COALESCE(a.captured_at, a.file_mtime), 1, 4) = ?")
+        params.append(year)
+
+    if year_month and year_month != "all":
+        where.append("substr(COALESCE(a.captured_at, a.file_mtime), 1, 7) = ?")
+        params.append(year_month)
+
+    if day and day != "all":
+        where.append("substr(COALESCE(a.captured_at, a.file_mtime), 1, 10) = ?")
+        params.append(day)
+
+    if tags:
+        ph = ",".join("?" for _ in tags)
+        where.append(
+            f"EXISTS (SELECT 1 FROM asset_tags tgf WHERE tgf.asset_id = a.id AND tgf.tag_value IN ({ph}))"
+        )
+        params.extend(tags)
+
+    if locked_only is True:
+        where.append("(COALESCE(a.is_locked, 0) = 1 OR COALESCE(ms.is_locked, 0) = 1)")
+    elif locked_only is False:
+        where.append("(COALESCE(a.is_locked, 0) = 0 AND COALESCE(ms.is_locked, 0) = 0)")
 
     if date_from:
         where.append("a.captured_at >= ?")
@@ -130,10 +225,12 @@ def query_assets_shared(
     rows = conn.execute(
         f"""
         SELECT DISTINCT
-            a.id, a.media_type, a.file_name, a.extension, a.current_path,
+            a.id, a.source_id, a.media_type, a.file_name, a.extension, a.current_path,
             a.file_size, a.blur_score, a.width, a.height, a.captured_at, a.triage_status,
             a.junk_reason, a.primary_node_id, a.primary_confidence,
             a.classification_reason, a.preview_status,
+            COALESCE(a.is_locked, 0) AS is_locked,
+            COALESCE(ms.is_locked, 0) AS source_locked,
             tn.name AS node_name,
             pd.camera_make, pd.camera_model, pd.latitude, pd.longitude,
             pd.country, pd.province, pd.city, pd.dominant_subject, pd.is_screenshot,
@@ -141,15 +238,28 @@ def query_assets_shared(
         FROM assets a
         {join_sql}
         WHERE {where_sql}
-        ORDER BY COALESCE(a.captured_at, a.file_mtime) DESC, a.created_at DESC
+        ORDER BY COALESCE(a.captured_at, a.file_mtime) DESC, a.created_at DESC, a.id DESC
         LIMIT ? OFFSET ?
         """,
         [*params, limit, offset],
     ).fetchall()
 
+    tags_map: dict[str, list[str]] = {}
+    if rows:
+        id_list = [r["id"] for r in rows]
+        ph = ",".join("?" for _ in id_list)
+        for tr in conn.execute(
+            f"SELECT asset_id, tag_value FROM asset_tags WHERE asset_id IN ({ph}) ORDER BY CASE source WHEN 'manual' THEN 0 ELSE 1 END, tag_value ASC",
+            id_list,
+        ).fetchall():
+            lst = tags_map.setdefault(tr["asset_id"], [])
+            if tr["tag_value"] not in lst:
+                lst.append(tr["tag_value"])
+
     items = [
         {
             "id": r["id"],
+            "source_id": r["source_id"],
             "media_type": r["media_type"],
             "file_name": r["file_name"],
             "extension": r["extension"],
@@ -166,6 +276,9 @@ def query_assets_shared(
             "primary_confidence": r["primary_confidence"],
             "classification_reason": r["classification_reason"],
             "preview_status": r["preview_status"],
+            "is_locked": bool(r["is_locked"]),
+            "source_locked": bool(r["source_locked"]),
+            "tags": tags_map.get(r["id"], []),
             "camera_model": r["camera_model"],
             "latitude": r["latitude"],
             "longitude": r["longitude"],
@@ -182,15 +295,33 @@ def query_assets_shared(
     return total, items
 
 
+def _parse_csv(raw: str | None) -> list[str] | None:
+    if not raw or not raw.strip():
+        return None
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    return parts or None
+
+
 @router.get("/api/assets")
 def list_assets(
     request: Request,
     node_id: str | None = None,
     album_id: str | None = None,
     person_id: str | None = None,
+    person_ids: str | None = None,
+    source_id: str | None = None,
+    device: str | None = None,
+    media_kind: str | None = None,
     triage_status: str | None = None,
     dominant_subject: str | None = None,
     city: str | None = None,
+    cities: str | None = None,
+    themes: str | None = None,
+    tags: str | None = None,
+    year: str | None = None,
+    year_month: str | None = None,
+    day: str | None = None,
+    locked_only: bool | None = None,
     q: str | None = None,
     limit: int = Query(default=120, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -202,9 +333,20 @@ def list_assets(
             node_id=node_id,
             album_id=album_id,
             person_id=person_id,
+            person_ids=_parse_csv(person_ids),
+            source_id=source_id,
+            device=device,
+            media_kind=media_kind,
             triage_status=triage_status,
             dominant_subject=dominant_subject,
             city=city,
+            cities=_parse_csv(cities),
+            themes=_parse_csv(themes),
+            tags=_parse_csv(tags),
+            year=year,
+            year_month=year_month,
+            day=day,
+            locked_only=locked_only,
             q=q,
             limit=limit,
             offset=offset,
@@ -212,13 +354,40 @@ def list_assets(
     return {"total": total, "limit": limit, "offset": offset, "items": items}
 
 
+_WEEKDAYS_ZH = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+
+
+def _format_day_label(key: str) -> str:
+    if len(key) == 10 and key[4] == "-" and key[7] == "-":
+        from datetime import date
+
+        try:
+            d = date.fromisoformat(key)
+            return f"{d.year}年{d.month}月{d.day}日 · {_WEEKDAYS_ZH[d.weekday()]}"
+        except ValueError:
+            pass
+    return key
+
+
 @router.get("/api/timeline")
 def get_timeline(
     request: Request,
     triage_status: str | None = Query(default="normal"),
+    granularity: str = Query(default="month", pattern="^(year|month|day)$"),
     node_id: str | None = None,
+    source_id: str | None = None,
+    device: str | None = None,
+    media_kind: str | None = None,
+    person_ids: str | None = None,
+    cities: str | None = None,
+    themes: str | None = None,
+    tags: str | None = None,
+    year: str | None = None,
+    year_month: str | None = None,
+    day: str | None = None,
+    locked_only: bool | None = None,
     q: str | None = None,
-    limit: int = Query(default=200, ge=1, le=600),
+    limit: int = Query(default=300, ge=1, le=600),
     offset: int = Query(default=0, ge=0),
 ) -> dict:
     settings = request.app.state.settings
@@ -226,32 +395,101 @@ def get_timeline(
         total, items = query_assets_shared(
             conn,
             node_id=node_id,
+            source_id=source_id,
+            device=device,
+            media_kind=media_kind,
+            person_ids=_parse_csv(person_ids),
+            cities=_parse_csv(cities),
+            themes=_parse_csv(themes),
+            tags=_parse_csv(tags),
+            year=year,
+            year_month=year_month,
+            day=day,
+            locked_only=locked_only,
             triage_status=triage_status,
             q=q,
             limit=limit,
             offset=offset,
         )
+        year_rows = conn.execute(
+            """
+            SELECT DISTINCT substr(COALESCE(captured_at, file_mtime), 1, 4) AS y
+            FROM assets
+            WHERE is_missing = 0 AND media_type = 'photo'
+            ORDER BY y DESC
+            """
+        ).fetchall()
 
+    years = [r["y"] for r in year_rows if r["y"] and r["y"].isdigit()]
     groups_map: dict[str, dict[str, Any]] = {}
     for item in items:
         ts = item.get("captured_at") or ""
-        ym = ts[:7] if len(ts) >= 7 else "未知时间"
-        if ym not in groups_map:
-            label = f"{ym[:4]}年{int(ym[5:7])}月" if len(ym) == 7 and ym[4] == "-" else ym
-            groups_map[ym] = {"year_month": ym, "label": label, "items": []}
-        groups_map[ym]["items"].append(item)
+        if granularity == "year":
+            key = ts[:4] if len(ts) >= 4 else "未知时间"
+            label = f"{key} 年" if len(key) == 4 and key.isdigit() else key
+        elif granularity == "day":
+            key = ts[:10] if len(ts) >= 10 else "未知时间"
+            label = _format_day_label(key)
+        else:
+            key = ts[:7] if len(ts) >= 7 else "未知时间"
+            label = f"{key[:4]} 年 {int(key[5:7])} 月" if len(key) == 7 and key[4] == "-" else key
+
+        if key not in groups_map:
+            groups_map[key] = {"year_month": key, "label": label, "items": []}
+        groups_map[key]["items"].append(item)
 
     groups = [
         {"year_month": g["year_month"], "label": g["label"], "count": len(g["items"]), "items": g["items"]}
         for g in groups_map.values()
     ]
-    return {"total": total, "groups": groups}
+    return {"total": total, "years": years, "groups": groups}
+
+
+@router.patch("/api/assets/{asset_id}/lock")
+def toggle_asset_lock(asset_id: str, payload: LockAssetRequest, request: Request) -> dict:
+    """Lock/unlock a single photo asset against global modifications."""
+    settings = request.app.state.settings
+    with get_db_connection(settings.db_path) as conn:
+        cur = conn.execute(
+            "UPDATE assets SET is_locked = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?",
+            (1 if payload.is_locked else 0, asset_id),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="照片资产不存在")
+    return {"id": asset_id, "is_locked": payload.is_locked}
+
+
+@router.post("/api/assets/batch-lock")
+def batch_toggle_asset_lock(payload: BatchLockAssetsRequest, request: Request) -> dict:
+    settings = request.app.state.settings
+    ph = ",".join("?" for _ in payload.asset_ids)
+    with get_db_connection(settings.db_path) as conn:
+        cur = conn.execute(
+            f"UPDATE assets SET is_locked = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id IN ({ph})",
+            [1 if payload.is_locked else 0, *payload.asset_ids],
+        )
+        conn.commit()
+    return {"updated": cur.rowcount, "is_locked": payload.is_locked}
 
 
 @router.patch("/api/assets/{asset_id}/assign-node")
 def assign_node(asset_id: str, payload: AssignNodeRequest, request: Request) -> dict:
     settings = request.app.state.settings
     with get_db_connection(settings.db_path) as conn:
+        lock_row = conn.execute(
+            """
+            SELECT COALESCE(a.is_locked, 0) AS a_lock, COALESCE(ms.is_locked, 0) AS s_lock
+            FROM assets a LEFT JOIN media_sources ms ON ms.id = a.source_id
+            WHERE a.id = ?
+            """,
+            (asset_id,),
+        ).fetchone()
+        if lock_row is None:
+            raise HTTPException(status_code=404, detail="照片资产不存在")
+        if lock_row["a_lock"] or lock_row["s_lock"]:
+            raise HTTPException(status_code=409, detail="该照片或其所属图库已锁定，请先解锁后再调整分类")
+
         node = conn.execute("SELECT id, name FROM taxonomy_nodes WHERE id = ?", (payload.node_id,)).fetchone()
         if node is None:
             raise HTTPException(status_code=404, detail="目标分类节点不存在")
@@ -284,11 +522,24 @@ def assign_node(asset_id: str, payload: AssignNodeRequest, request: Request) -> 
 @router.post("/api/assets/batch-assign-node")
 def batch_assign_node(payload: BatchAssignNodeRequest, request: Request) -> dict:
     settings = request.app.state.settings
+    updated_count = 0
+    skipped_locked = 0
     with get_db_connection(settings.db_path) as conn:
         node = conn.execute("SELECT id, name FROM taxonomy_nodes WHERE id = ?", (payload.node_id,)).fetchone()
         if node is None:
             raise HTTPException(status_code=404, detail="目标分类节点不存在")
         for aid in payload.asset_ids:
+            lock_row = conn.execute(
+                """
+                SELECT COALESCE(a.is_locked, 0) AS a_lock, COALESCE(ms.is_locked, 0) AS s_lock
+                FROM assets a LEFT JOIN media_sources ms ON ms.id = a.source_id
+                WHERE a.id = ?
+                """,
+                (aid,),
+            ).fetchone()
+            if lock_row and (lock_row["a_lock"] or lock_row["s_lock"]):
+                skipped_locked += 1
+                continue
             if payload.triage_status:
                 conn.execute(
                     """
@@ -312,9 +563,10 @@ def batch_assign_node(payload: BatchAssignNodeRequest, request: Request) -> dict
                     (payload.node_id, aid),
                 )
             sync_asset_fts(conn, aid)
+            updated_count += 1
         conn.commit()
     event_bus.publish_sync("taxonomy.updated", {"reason": "batch_reassigned"})
-    return {"updated_count": len(payload.asset_ids), "node_id": payload.node_id}
+    return {"updated_count": updated_count, "skipped_locked": skipped_locked, "node_id": payload.node_id}
 
 
 @router.get("/api/media/{asset_id}/thumb")
@@ -359,6 +611,107 @@ def get_thumbnail(asset_id: str, request: Request) -> FileResponse:
     )
 
 
+def _sniff_browser_safe_mime(src: Path) -> str | None:
+    """Detect Chromium-native raster image MIME from file header magic bytes."""
+    try:
+        with src.open("rb") as fh:
+            head = fh.read(32)
+    except OSError:
+        return None
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _needs_preview_transcode(src: Path, sniffed_mime: str | None) -> bool:
+    """Return True when file is HEIC/AVIF/TIFF/CMYK or rotated EXIF requiring WebP transcode."""
+    if sniffed_mime is None:
+        return True
+    try:
+        from PIL import Image
+
+        with Image.open(src) as im:
+            if im.mode not in ("RGB", "RGBA", "L", "LA", "P"):
+                return True
+            if sniffed_mime == "image/jpeg":
+                exif = im.getexif()
+                if exif and int(exif.get(274, 1) or 1) not in (1, 0):
+                    return True
+    except Exception:
+        return True
+    return False
+
+
+def _ensure_highres_preview(src: Path, dest: Path, max_edge: int = 1920) -> Path | None:
+    """Transcode HEIC/TIFF/AVIF/CMYK/disguised-JPG assets into browser-ready RGB WebP."""
+    try:
+        src_mtime = src.stat().st_mtime
+        if dest.exists() and dest.stat().st_mtime >= src_mtime and dest.stat().st_size > 0:
+            return dest
+    except OSError:
+        pass
+
+    try:
+        from PIL import Image, ImageOps
+
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with Image.open(src) as im:
+            transposed = ImageOps.exif_transpose(im)
+            if transposed.mode == "RGBA" or "A" in transposed.mode:
+                out_im = transposed.convert("RGBA")
+            else:
+                out_im = transposed.convert("RGB")
+            if max(out_im.size) > max_edge:
+                out_im.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+            out_im.save(dest, format="WEBP", quality=90, method=4)
+        return dest if dest.exists() else None
+    except Exception:
+        return None
+
+
+@router.get("/api/media/{asset_id}/preview")
+def get_preview_media(asset_id: str, request: Request) -> FileResponse:
+    """Serve browser-compatible full/high-res preview (auto-transcoding HEIC/CMYK/disguised extensions)."""
+    settings = request.app.state.settings
+    with get_db_connection(settings.db_path) as conn:
+        row = conn.execute(
+            "SELECT current_path, thumb_path FROM assets WHERE id = ?",
+            (asset_id,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="照片不存在")
+
+    src = Path(row["current_path"])
+    if src.exists():
+        sniffed = _sniff_browser_safe_mime(src)
+        if not _needs_preview_transcode(src, sniffed):
+            return FileResponse(
+                src,
+                media_type=sniffed or "image/jpeg",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        cached_preview = settings.previews_dir / f"{asset_id}.webp"
+        rendered = _ensure_highres_preview(src, cached_preview, max_edge=max(1600, settings.preview_max_edge))
+        if rendered is not None and rendered.exists():
+            return FileResponse(
+                rendered,
+                media_type="image/webp",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+
+    # Fallback gracefully to thumbnail if original moved or unsupported
+    thumb = Path(row["thumb_path"]) if row["thumb_path"] else (settings.thumbs_dir / f"{asset_id}.webp")
+    if thumb.exists():
+        return FileResponse(thumb, media_type="image/webp")
+    raise HTTPException(status_code=404, detail="文件预览不可用且原始文件不存在")
+
+
 @router.get("/api/media/{asset_id}/original")
 def get_original(asset_id: str, request: Request) -> FileResponse:
     settings = request.app.state.settings
@@ -369,5 +722,6 @@ def get_original(asset_id: str, request: Request) -> FileResponse:
     src = Path(row["current_path"])
     if not src.exists():
         raise HTTPException(status_code=404, detail="文件在磁盘不存在")
-    mime_type, _ = mimetypes.guess_type(str(src))
-    return FileResponse(src, media_type=mime_type or "application/octet-stream")
+    sniffed = _sniff_browser_safe_mime(src)
+    mime_type = sniffed or mimetypes.guess_type(str(src))[0] or "application/octet-stream"
+    return FileResponse(src, media_type=mime_type)

@@ -23,6 +23,10 @@ class ToggleWatchRequest(BaseModel):
     watch_enabled: bool
 
 
+class ToggleSourceLockRequest(BaseModel):
+    is_locked: bool
+
+
 class TriggerScanRequest(BaseModel):
     source_ids: list[str] | None = None
 
@@ -47,6 +51,7 @@ def list_sources(request: Request) -> list[dict]:
             "label": r["label"],
             "enabled_media_types": json.loads(r["enabled_media_types"] or '["photo"]'),
             "watch_enabled": bool(r["watch_enabled"]),
+            "is_locked": bool(r["is_locked"]) if "is_locked" in r.keys() else False,
             "last_scanned_at": r["last_scanned_at"],
             "asset_count": r["asset_count"],
             "created_at": r["created_at"],
@@ -106,14 +111,35 @@ def toggle_watch(source_id: str, payload: ToggleWatchRequest, request: Request) 
     return {"id": source_id, "watch_enabled": payload.watch_enabled}
 
 
+@router.patch("/{source_id}/lock")
+def toggle_source_lock(source_id: str, payload: ToggleSourceLockRequest, request: Request) -> dict:
+    """Lock/unlock an entire media library source against global mutations."""
+    settings = request.app.state.settings
+    with get_db_connection(settings.db_path) as conn:
+        cur = conn.execute(
+            "UPDATE media_sources SET is_locked = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?",
+            (1 if payload.is_locked else 0, source_id),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="未找到对应目录源")
+    return {"id": source_id, "is_locked": payload.is_locked}
+
+
 @router.delete("/{source_id}")
 def remove_source(source_id: str, request: Request) -> dict:
     settings = request.app.state.settings
     with get_db_connection(settings.db_path) as conn:
-        cur = conn.execute("DELETE FROM media_sources WHERE id = ?", (source_id,))
-        conn.commit()
-        if cur.rowcount == 0:
+        row = conn.execute(
+            "SELECT COALESCE(is_locked, 0) AS is_locked FROM media_sources WHERE id = ?",
+            (source_id,),
+        ).fetchone()
+        if row is None:
             raise HTTPException(status_code=404, detail="未找到对应目录源")
+        if row["is_locked"]:
+            raise HTTPException(status_code=409, detail="该图库源已锁定（只新增不删减），请先解锁后再移除")
+        conn.execute("DELETE FROM media_sources WHERE id = ?", (source_id,))
+        conn.commit()
     watcher_manager = getattr(request.app.state, "watcher_manager", None)
     if watcher_manager is not None:
         watcher_manager.sync_from_db()

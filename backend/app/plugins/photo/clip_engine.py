@@ -9,9 +9,18 @@ from pathlib import Path
 from typing import Any
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 
 import numpy as np
 from PIL import Image, ImageOps
+
+
+def _extract_tensor(out: Any) -> Any:
+    if hasattr(out, "pooler_output") and out.pooler_output is not None:
+        return out.pooler_output
+    if hasattr(out, "last_hidden_state") and out.last_hidden_state is not None:
+        return out.last_hidden_state[:, 0]
+    return out
 
 logger = logging.getLogger(__name__)
 
@@ -21,19 +30,19 @@ _BUILTIN_PROMPTS: dict[str, str] = {
     "人像/家人": "一家人合影 家庭聚会 亲子家庭照",
     "人像/朋友": "朋友聚会 好友合照 同学聚餐",
     "人像/自拍": "个人自拍照 单人肖像近景特写",
-    "人像/多人合影": "多人大合照 团体合影 集体照",
+    "人像/多人合影": "多人大合照 团体合影 众人同框聚会或教室会议人群",
     "人像/证件照": "纯色背景证件照 免冠正装标准照",
     "地点/旅行足迹": "旅游景区打卡照 标志性景点 旅游纪念",
     "地点/城市街景": "城市道路 街景 商业区高楼大厦",
-    "地点/居家环境": "室内家居 客厅 卧室 书房环境",
-    "地点/工作场所": "办公室 会议室 电脑工位工作场景",
-    "风景/山水自然": "自然风景 山脉 湖泊 森林草原风光",
-    "风景/海滨日落": "大海 沙滩 海岸线 日出日落晚霞",
+    "地点/居家环境": "室内家居环境 客厅沙发 卧室床铺 房间房间日常",
+    "地点/工作场所": "室内办公室 会议室 投影仪大屏幕 工位办公桌电脑",
+    "风景/山水自然": "户外自然风景 山脉 湖泊 森林草原风光",
+    "风景/海滨日落": "海边大海海浪与金色沙滩 海岸线夕阳落日余晖 日落晚霞海景",
     "风景/人文建筑": "古建筑 寺庙 桥梁 特色文化建筑",
     "风景/夜景星空": "城市夜景 灯光璀璨 星空银河",
     "生活/美食": "美味食物 餐桌菜肴 火锅 甜品饮品",
     "生活/宠物": "可爱宠物 猫咪 小狗 动物特写",
-    "生活/日常随拍": "日常生活随手拍 室内杂物 生活片段",
+    "生活/日常随拍": "日常随手拍 室内穿搭衣物衣服生活物件 生活记录",
     "生活/运动兴趣": "跑步 骑行 健身 游泳 球类运动",
     "生活/截图与票据": "手机电脑屏幕截图 聊天记录 发票订单二维码",
 }
@@ -106,7 +115,8 @@ class ClipEngine:
                 inputs = self._processor(images=img, return_tensors="pt").to(self._device)
 
             with torch.no_grad():
-                feats = self._model.get_image_features(**inputs)
+                raw_feats = self._model.get_image_features(**inputs)
+                feats = _extract_tensor(raw_feats)
                 feats = feats / feats.norm(dim=-1, keepdim=True)
             vec = feats[0].detach().cpu().numpy().astype(np.float32)
             return [float(v) for v in vec]
@@ -129,7 +139,8 @@ class ClipEngine:
                 self._device
             )
             with torch.no_grad():
-                feats = self._model.get_text_features(**inputs)
+                raw_feats = self._model.get_text_features(**inputs)
+                feats = _extract_tensor(raw_feats)
                 feats = feats / feats.norm(dim=-1, keepdim=True)
             vec = feats[0].detach().cpu().numpy().astype(np.float32)
             self._text_cache[cleaned] = vec

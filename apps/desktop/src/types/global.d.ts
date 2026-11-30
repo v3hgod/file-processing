@@ -12,6 +12,7 @@ declare global {
       onSidecarStatus: (
         cb: (status: { state: string; message?: string }) => void,
       ) => () => void;
+      onMenuAction?: (cb: (action: string) => void) => () => void;
     };
   }
 }

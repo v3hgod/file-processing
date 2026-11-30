@@ -1,17 +1,22 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowRight,
   CheckCheck,
   CopyCheck,
+  Eraser,
   FolderOutput,
   History,
   Play,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
+  Tag,
 } from 'lucide-react';
 import { api, buildThumbUrl } from '../api/client';
 import type {
   DuplicateGroup,
   ExecutionBatchItem,
+  ExecutionBatchesResponse,
   ProposalItem,
   TaxonomyNode,
 } from '../types/api';
@@ -77,8 +82,31 @@ function flattenNodes(roots: TaxonomyNode[]): Array<{ id: string; label: string 
   return result;
 }
 
+function getBatchTypeTheme(mode: string): {
+  label: string;
+  bg: string;
+  color: string;
+  border: string;
+} {
+  if (mode === 'move') {
+    return { label: '移动归档', bg: '#eef4ff', color: '#0050cb', border: 'rgba(0, 102, 255, 0.24)' };
+  }
+  if (mode === 'copy') {
+    return { label: '复制归档', bg: '#f5f3ff', color: '#6d28d9', border: 'rgba(109, 40, 217, 0.24)' };
+  }
+  if (mode === 'rename') {
+    return { label: '规则重命名', bg: '#ecfeff', color: '#0e7490', border: 'rgba(14, 116, 144, 0.24)' };
+  }
+  if (mode === 'dedup') {
+    return { label: '去重清理', bg: '#ecfdf5', color: '#047857', border: 'rgba(5, 150, 105, 0.24)' };
+  }
+  return { label: formatBatchMode(mode), bg: 'var(--bg-muted)', color: 'var(--text-secondary)', border: 'var(--border-subtle)' };
+}
+
 export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps) {
   const [subTab, setSubTab] = useState<'proposals' | 'dedup' | 'batches'>('proposals');
+  const [batchCategory, setBatchCategory] = useState<'all' | 'move' | 'copy' | 'rename' | 'dedup'>('all');
+  const [batchStatusFilter, setBatchStatusFilter] = useState<'all' | 'completed' | 'rolled_back'>('all');
   const [targetRoot, setTargetRoot] = useState('');
   const [mode, setMode] = useState<'move' | 'copy'>('move');
   const [materializeAlbums, setMaterializeAlbums] = useState(true);
@@ -87,6 +115,7 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
   const [proposals, setProposals] = useState<ProposalItem[]>([]);
   const [summary, setSummary] = useState<Record<string, number>>({});
   const [batches, setBatches] = useState<ExecutionBatchItem[]>([]);
+  const [batchMeta, setBatchMeta] = useState<Omit<ExecutionBatchesResponse, 'items'>>({});
   const [dedup, setDedup] = useState<{
     exact_count: number;
     similar_count: number;
@@ -101,7 +130,7 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
     const [cfg, propRes, batchRes, dedupRes] = await Promise.all([
       api.getOrganizeSettings(),
       api.listProposals('all'),
-      api.listBatches(),
+      api.listBatches(batchCategory),
       api.getDedupGroups(),
     ]);
     if (cfg.target_root && !targetRoot) {
@@ -111,8 +140,9 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
     setProposals(propRes.items);
     setSummary(propRes.summary);
     setBatches(batchRes.items);
+    setBatchMeta({ counts: batchRes.counts, summary: batchRes.summary });
     setDedup(dedupRes);
-  }, [targetRoot]);
+  }, [targetRoot, batchCategory]);
 
   useEffect(() => {
     void loadData();
@@ -126,12 +156,13 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
   };
 
   const handleGenerate = async () => {
-    if (!targetRoot.trim()) return;
-    setBusyMessage('正在生成整理预览方案...');
+    const cleanRoot = targetRoot.trim();
+    setBusyMessage(cleanRoot ? '正在生成整理预览方案...' : '正在基于原文件目录生成就地整理方案...');
     try {
       await api.generateProposals({
-        target_root: targetRoot.trim(),
-        mode,
+        target_root: cleanRoot,
+        in_place: !cleanRoot,
+        mode: cleanRoot ? mode : 'move',
         materialize_event_albums: materializeAlbums,
         junk_strategy: junkStrategy,
         force_regenerate: true,
@@ -173,6 +204,11 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
 
   const approvedCount = (summary.approved ?? 0) + (summary.modified ?? 0);
   const pendingCount = summary.pending ?? 0;
+
+  const visibleBatches = useMemo(() => {
+    if (batchStatusFilter === 'all') return batches;
+    return batches.filter((b) => b.status === batchStatusFilter);
+  }, [batches, batchStatusFilter]);
 
   return (
     <div className="scroll-view" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -228,7 +264,7 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
               <input
                 value={targetRoot}
                 onChange={(e) => setTargetRoot(e.target.value)}
-                placeholder="输入或选择整理输出目标根目录，例如 D:\整理后照片库"
+                placeholder="留空则直接在原目录内就地归类整理（也可填写新输出目录）"
                 style={{
                   flex: 1,
                   minWidth: 260,
@@ -279,11 +315,10 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
                 <button
                   type="button"
                   className="btn"
-                  disabled={!targetRoot.trim()}
                   onClick={() => void handleGenerate()}
                 >
                   <Sparkles size={15} />
-                  生成预览提案
+                  {targetRoot.trim() ? '生成预览提案' : '生成就地整理预览'}
                 </button>
                 <button
                   type="button"
@@ -413,21 +448,39 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
                     </strong>
                     <span style={{ fontSize: 12, color: '#64748b', marginLeft: 8 }}>共 {grp.count} 张</span>
                   </div>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={async () => {
-                      const extras = grp.items
-                        .filter((i) => !i.is_recommended_keep)
-                        .map((i) => i.id);
-                      if (extras.length > 0) {
-                        await api.triageAssets(extras, 'junk_confirmed', 'duplicate');
-                        await Promise.all([loadData(), onRefreshLibrary()]);
-                      }
-                    }}
-                  >
-                    保留最优主图，其余标为待清理重复
-                  </button>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    {grp.items.some((i) => i.triage_status !== 'normal') && (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={async () => {
+                          await api.triageAssets(
+                            grp.items.map((i) => i.id),
+                            'normal',
+                          );
+                          await Promise.all([loadData(), onRefreshLibrary()]);
+                        }}
+                      >
+                        <RotateCcw size={14} />
+                        恢复本组全部为正常
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={async () => {
+                        const extras = grp.items
+                          .filter((i) => !i.is_recommended_keep)
+                          .map((i) => i.id);
+                        if (extras.length > 0) {
+                          await api.triageAssets(extras, 'junk_confirmed', 'duplicate');
+                          await Promise.all([loadData(), onRefreshLibrary()]);
+                        }
+                      }}
+                    >
+                      保留最优主图，其余标为待清理重复
+                    </button>
+                  </div>
                 </div>
 
                 <div className="photo-grid">
@@ -465,55 +518,297 @@ export function OrganizeView({ treeRoots, onRefreshLibrary }: OrganizeViewProps)
       )}
 
       {subTab === 'batches' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {batches.length === 0 ? (
-            <div className="empty-state" style={{ background: '#fff', borderRadius: 12, border: '1px solid #e2e8f0' }}>
-              <History size={34} color="#94a3b8" />
-              <div style={{ fontWeight: 600 }}>暂无执行记录</div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {/* Stitch 审计总览 KPI 条 */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+              gap: 12,
+            }}
+          >
+            <div className="kpi-card" style={{ padding: '14px 16px' }}>
+              <div className="kpi-card-head">
+                <span>累计执行批次</span>
+                <span className="pill-count">{batchMeta.counts?.all ?? batches.length}</span>
+              </div>
+              <div className="kpi-value" style={{ fontSize: 24, marginTop: 4 }}>
+                {batchMeta.summary?.total_batches ?? batches.length}
+                <span className="kpi-unit">批</span>
+              </div>
             </div>
-          ) : (
-            batches.map((b) => (
-              <div
-                key={b.id}
+            <div className="kpi-card" style={{ padding: '14px 16px' }}>
+              <div className="kpi-card-head">
+                <span>累计涉及文件</span>
+                <span className="pill-count">校验追踪</span>
+              </div>
+              <div className="kpi-value" style={{ fontSize: 24, marginTop: 4 }}>
+                {batchMeta.summary?.total_files ?? 0}
+                <span className="kpi-unit">项</span>
+              </div>
+            </div>
+            <div className="kpi-card" style={{ padding: '14px 16px' }}>
+              <div className="kpi-card-head">
+                <span>累计执行成功</span>
+                <span className="pill-count" style={{ background: '#ecfdf5', color: '#047857' }}>
+                  已生效
+                </span>
+              </div>
+              <div className="kpi-value" style={{ fontSize: 24, marginTop: 4, color: '#047857' }}>
+                {batchMeta.summary?.total_success ?? 0}
+                <span className="kpi-unit">张</span>
+              </div>
+            </div>
+            <div className="kpi-card" style={{ padding: '14px 16px' }}>
+              <div className="kpi-card-head">
+                <span>可无损撤销批次</span>
+                <ShieldCheck size={15} color="var(--accent)" />
+              </div>
+              <div className="kpi-value" style={{ fontSize: 24, marginTop: 4, color: 'var(--accent)' }}>
+                {batchMeta.summary?.rollback_ready_count ?? 0}
+                <span className="kpi-unit">组快照</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Stitch 执行历史分类筛选栏 */}
+          <div
+            style={{
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 'var(--radius-lg)',
+              padding: '10px 14px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+              boxShadow: 'var(--shadow-xs)',
+            }}
+          >
+            <div className="date-segmented-bar" style={{ flexWrap: 'wrap' }}>
+              {(
+                [
+                  ['all', `全部记录 (${batchMeta.counts?.all ?? batches.length})`],
+                  ['move', `移动归档 (${batchMeta.counts?.move ?? 0})`],
+                  ['copy', `复制归档 (${batchMeta.counts?.copy ?? 0})`],
+                  ['rename', `规则重命名 (${batchMeta.counts?.rename ?? 0})`],
+                  ['dedup', `去重清理 (${batchMeta.counts?.dedup ?? 0})`],
+                ] as const
+              ).map(([catKey, catLabel]) => (
+                <button
+                  key={catKey}
+                  type="button"
+                  className={`date-seg-btn ${batchCategory === catKey ? 'active' : ''}`}
+                  onClick={() => setBatchCategory(catKey)}
+                >
+                  {catLabel}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <select
+                value={batchStatusFilter}
+                onChange={(e) =>
+                  setBatchStatusFilter(e.target.value as 'all' | 'completed' | 'rolled_back')
+                }
                 style={{
+                  height: 32,
+                  borderRadius: 8,
+                  border: '1px solid var(--border-strong)',
+                  padding: '0 10px',
+                  fontSize: 12,
                   background: '#fff',
-                  border: '1px solid #e2e8f0',
-                  borderRadius: 10,
-                  padding: 14,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 12,
+                  color: 'var(--text-primary)',
                 }}
               >
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <strong>批号 {b.id}</strong>
-                    <span className="pill-count">{formatBatchMode(b.mode)}</span>
-                    <span className="pill-count">{formatBatchStatus(b.status)}</span>
-                  </div>
-                  <div style={{ fontSize: 12, color: '#64748b', marginTop: 4 }}>
-                    输出目录：{b.target_root || '原目录'} · 成功 {b.success_count} / 总计 {b.total_count}
-                  </div>
-                  <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>
-                    执行时间：{b.created_at.replace('T', ' ').slice(0, 19)}
-                    {b.rolled_back_at ? ` · 撤销时间：${b.rolled_back_at.replace('T', ' ').slice(0, 19)}` : ''}
-                  </div>
-                </div>
+                <option value="all">全部执行状态</option>
+                <option value="completed">仅看生效中 / 已完成</option>
+                <option value="rolled_back">仅看已撤销还原</option>
+              </select>
+            </div>
+          </div>
 
-                {b.status === 'completed' && b.mode !== 'dedup' && b.success_count > 0 && (
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ color: '#c2410c', borderColor: '#fdba74' }}
-                    onClick={() => void handleRollback(b.id)}
-                  >
-                    <RotateCcw size={15} />
-                    一键撤销还原
-                  </button>
-                )}
+          {visibleBatches.length === 0 ? (
+            <div
+              className="empty-state"
+              style={{
+                background: 'var(--bg-surface)',
+                borderRadius: 'var(--radius-lg)',
+                border: '1px solid var(--border-subtle)',
+              }}
+            >
+              <History size={34} color="var(--text-muted)" />
+              <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>当前分类下暂无执行记录</div>
+              <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+                每一次移动归档、复制备份、按规则重命名或安全去重都会在此保留完整类型分类与撤销记录。
               </div>
-            ))
+            </div>
+          ) : (
+            visibleBatches.map((b) => {
+              const typeTheme = getBatchTypeTheme(b.mode);
+              const isRolledBack = b.status === 'rolled_back';
+              return (
+                <div
+                  key={b.id}
+                  style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: 'var(--radius-lg)',
+                    padding: '15px 18px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 16,
+                    boxShadow: 'var(--shadow-sm)',
+                    opacity: isRolledBack ? 0.85 : 1,
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          padding: '3px 10px',
+                          borderRadius: 999,
+                          background: typeTheme.bg,
+                          color: typeTheme.color,
+                          border: `1px solid ${typeTheme.border}`,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                        }}
+                      >
+                        {b.mode === 'rename' ? (
+                          <Tag size={12} />
+                        ) : b.mode === 'dedup' ? (
+                          <Eraser size={12} />
+                        ) : (
+                          <FolderOutput size={12} />
+                        )}
+                        {b.category_label || typeTheme.label}
+                      </span>
+
+                      <span
+                        style={{
+                          fontFamily: "'JetBrains Mono', monospace",
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          color: 'var(--text-secondary)',
+                          background: 'var(--bg-muted)',
+                          padding: '2px 8px',
+                          borderRadius: 6,
+                        }}
+                      >
+                        #{b.id}
+                      </span>
+
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 700,
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          background: isRolledBack ? '#f1f5f9' : '#ecfdf5',
+                          color: isRolledBack ? '#475569' : '#047857',
+                        }}
+                      >
+                        {formatBatchStatus(b.status)}
+                      </span>
+
+                      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        {b.type_description || ''}
+                      </span>
+                    </div>
+
+                    <div style={{ fontSize: 12.5, color: 'var(--text-primary)', fontWeight: 500 }}>
+                      目标 / 作用域：
+                      <span style={{ color: 'var(--accent)', fontWeight: 600 }}>
+                        {b.target_root || '原目录'}
+                      </span>
+                      <span style={{ marginLeft: 12, color: 'var(--text-secondary)' }}>
+                        成功 <strong className="tabular-nums">{b.success_count}</strong> / 总计{' '}
+                        <span className="tabular-nums">{b.total_count}</span>
+                        {b.failed_count > 0 ? `（失败 ${b.failed_count}）` : ''}
+                      </span>
+                    </div>
+
+                    {b.sample_items && b.sample_items.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                        {b.sample_items.map((sm, idx) => (
+                          <span
+                            key={`${b.id}-sm-${idx}`}
+                            style={{
+                              fontSize: 11,
+                              color: 'var(--text-secondary)',
+                              background: 'var(--bg-surface-low)',
+                              border: '1px solid var(--border-subtle)',
+                              padding: '2px 8px',
+                              borderRadius: 6,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              maxWidth: 340,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            <span>{sm.src_name}</span>
+                            {sm.dst_name && (
+                              <>
+                                <ArrowRight size={10} color="var(--accent)" />
+                                <strong style={{ color: 'var(--text-primary)' }}>{sm.dst_name}</strong>
+                              </>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                      执行时间：{b.created_at.replace('T', ' ').slice(0, 19)}
+                      {b.rolled_back_at
+                        ? ` · 撤销还原时间：${b.rolled_back_at.replace('T', ' ').slice(0, 19)}`
+                        : ''}
+                    </div>
+                  </div>
+
+                  {b.status === 'completed' && b.mode !== 'dedup' && b.success_count > 0 ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{
+                        color: '#b45309',
+                        borderColor: '#fdba74',
+                        background: '#fffbeb',
+                        flexShrink: 0,
+                      }}
+                      onClick={() => void handleRollback(b.id)}
+                    >
+                      <RotateCcw size={15} />
+                      一键撤销还原
+                    </button>
+                  ) : b.mode === 'dedup' ? (
+                    <span
+                      style={{
+                        fontSize: 11.5,
+                        color: '#047857',
+                        background: '#ecfdf5',
+                        border: '1px solid #a7f3d0',
+                        borderRadius: 8,
+                        padding: '6px 10px',
+                        flexShrink: 0,
+                      }}
+                    >
+                      可在系统回收站恢复副本
+                    </span>
+                  ) : null}
+                </div>
+              );
+            })
           )}
         </div>
       )}

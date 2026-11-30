@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.db.session import get_db_connection
 from app.services.dedup_service import list_duplicate_groups
+from app.services.organizer import enrich_execution_batches
 from app.services.updater import (
     APP_NAME,
     APP_VERSION,
@@ -19,6 +21,54 @@ from app.services.updater import (
 )
 
 router = APIRouter(prefix="/api/system", tags=["system"])
+
+DEFAULT_USER_PREFERENCES: dict[str, Any] = {
+    "theme_mode": "light",
+    "accent_color": "#0066ff",
+    "density": "standard",
+    "grid_thumb_size": 164,
+    "show_card_badges": True,
+    "show_donate_card": True,
+    "default_organize_mode": "copy",
+    "default_target_root": "",
+    "default_junk_strategy": "quarantine",
+    "materialize_event_albums": True,
+    "default_rename_template": "{YYYYMMDD}_{地点}_{小类}_{序号}",
+    "custom_rename_presets": [],
+    "cluster_custom_enabled": False,
+    "cluster_max_gap_hours": 24,
+    "cluster_max_distance_km": 45,
+    "cluster_min_assets": 4,
+    "confirm_batch_threshold": 50,
+    "offline_privacy_lock": True,
+}
+
+
+class CustomRenamePresetItem(BaseModel):
+    id: str
+    name: str
+    template: str
+
+
+class UserPreferencesRequest(BaseModel):
+    theme_mode: str | None = None
+    accent_color: str | None = None
+    density: str | None = None
+    grid_thumb_size: int | None = Field(default=None, ge=110, le=260)
+    show_card_badges: bool | None = None
+    show_donate_card: bool | None = None
+    default_organize_mode: str | None = Field(default=None, pattern="^(copy|move)$")
+    default_target_root: str | None = None
+    default_junk_strategy: str | None = Field(default=None, pattern="^(quarantine|receipts)$")
+    materialize_event_albums: bool | None = None
+    default_rename_template: str | None = None
+    custom_rename_presets: list[CustomRenamePresetItem] | None = None
+    cluster_custom_enabled: bool | None = None
+    cluster_max_gap_hours: float | None = Field(default=None, ge=1, le=168)
+    cluster_max_distance_km: float | None = Field(default=None, ge=1, le=500)
+    cluster_min_assets: int | None = Field(default=None, ge=2, le=50)
+    confirm_batch_threshold: int | None = Field(default=None, ge=1, le=5000)
+    offline_privacy_lock: bool | None = None
 
 
 class UpdateConfigRequest(BaseModel):
@@ -84,12 +134,10 @@ def get_system_overview(request: Request) -> dict[str, Any]:
             "SELECT COUNT(*) AS c FROM assets WHERE is_missing = 0 AND triage_status = 'junk_suspected'"
         ).fetchone()["c"]
 
-        recent_batches = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT * FROM execution_batches ORDER BY created_at DESC LIMIT 5"
-            ).fetchall()
-        ]
+        recent_batch_rows = conn.execute(
+            "SELECT * FROM execution_batches ORDER BY created_at DESC LIMIT 8"
+        ).fetchall()
+        recent_batches = enrich_execution_batches(conn, recent_batch_rows)
         recent_albums = [
             {
                 "id": r["id"],
@@ -180,3 +228,98 @@ def post_download_update(payload: DownloadUpdateRequest, request: Request) -> di
 @router.get("/update-progress")
 def get_update_progress(request: Request) -> dict[str, Any]:
     return request.app.state.update_manager.get_state()
+
+
+def _load_preferences(conn: Any) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT value_json FROM app_settings WHERE key = 'user_preferences'"
+    ).fetchone()
+    stored = json.loads(row["value_json"]) if row else {}
+    merged = {**DEFAULT_USER_PREFERENCES, **stored}
+
+    exec_row = conn.execute(
+        "SELECT value_json FROM app_settings WHERE key = 'execution_mode'"
+    ).fetchone()
+    if exec_row:
+        ec = json.loads(exec_row["value_json"])
+        if ec.get("target_root") and not stored.get("default_target_root"):
+            merged["default_target_root"] = ec["target_root"]
+        if ec.get("mode") in ("copy", "move") and "default_organize_mode" not in stored:
+            merged["default_organize_mode"] = ec["mode"]
+    return merged
+
+
+def _lock_stats(conn: Any) -> dict[str, int]:
+    s_cnt = conn.execute("SELECT COUNT(*) AS c FROM media_sources WHERE COALESCE(is_locked, 0) = 1").fetchone()["c"]
+    a_cnt = conn.execute("SELECT COUNT(*) AS c FROM assets WHERE is_missing = 0 AND COALESCE(is_locked, 0) = 1").fetchone()["c"]
+    return {"locked_sources_count": int(s_cnt), "locked_assets_count": int(a_cnt)}
+
+
+@router.get("/preferences")
+def get_user_preferences(request: Request) -> dict[str, Any]:
+    settings = request.app.state.settings
+    with get_db_connection(settings.db_path) as conn:
+        prefs = _load_preferences(conn)
+        locks = _lock_stats(conn)
+    return {"preferences": prefs, **locks}
+
+
+@router.put("/preferences")
+def update_user_preferences(payload: UserPreferencesRequest, request: Request) -> dict[str, Any]:
+    settings = request.app.state.settings
+    updates = payload.model_dump(exclude_none=True)
+    with get_db_connection(settings.db_path) as conn:
+        current = _load_preferences(conn)
+        merged = {**current, **updates}
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value_json, updated_at)
+            VALUES ('user_preferences', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            ON CONFLICT(key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at = excluded.updated_at
+            """,
+            (json.dumps(merged, ensure_ascii=False),),
+        )
+
+        # Keep execution_mode & album_clustering synchronized with user DIY preferences
+        exec_row = conn.execute("SELECT value_json FROM app_settings WHERE key = 'execution_mode'").fetchone()
+        exec_cfg = json.loads(exec_row["value_json"]) if exec_row else {}
+        exec_cfg["mode"] = merged["default_organize_mode"]
+        exec_cfg["target_root"] = merged["default_target_root"]
+        exec_cfg["materialize_event_albums"] = bool(merged["materialize_event_albums"])
+        exec_cfg["junk_strategy"] = merged["default_junk_strategy"]
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value_json, updated_at)
+            VALUES ('execution_mode', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            ON CONFLICT(key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at = excluded.updated_at
+            """,
+            (json.dumps(exec_cfg, ensure_ascii=False),),
+        )
+
+        if merged.get("cluster_custom_enabled"):
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value_json, updated_at)
+                VALUES ('album_clustering', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    json.dumps(
+                        {
+                            "max_gap_hours": merged["cluster_max_gap_hours"],
+                            "max_distance_km": merged["cluster_max_distance_km"],
+                            "min_assets_per_event_album": merged["cluster_min_assets"],
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
+        conn.commit()
+        locks = _lock_stats(conn)
+    return {"preferences": merged, **locks}

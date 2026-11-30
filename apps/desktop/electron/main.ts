@@ -1,10 +1,95 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import { SidecarManager } from './sidecar';
 
 let mainWindow: BrowserWindow | null = null;
 let sidecarManager: SidecarManager | null = null;
+
+function buildChineseMenu(): Menu {
+  const sendMenuAction = (action: string) => {
+    mainWindow?.webContents.send('app:menuAction', action);
+  };
+
+  const template: Electron.MenuItemConstructorOptions[] = [
+    {
+      label: '文件',
+      submenu: [
+        {
+          label: '添加扫描文件夹...',
+          accelerator: 'CmdOrCtrl+O',
+          click: () => sendMenuAction('add-folders'),
+        },
+        {
+          label: '一键整理文件夹...',
+          accelerator: 'CmdOrCtrl+Shift+O',
+          click: () => sendMenuAction('quick-organize'),
+        },
+        {
+          label: '按规则批量命名...',
+          click: () => sendMenuAction('open-rename'),
+        },
+        { type: 'separator' },
+        { label: '退出 文件处理', role: 'quit' },
+      ],
+    },
+    {
+      label: '编辑',
+      submenu: [
+        { label: '撤销', role: 'undo' },
+        { label: '重做', role: 'redo' },
+        { type: 'separator' },
+        { label: '剪切', role: 'cut' },
+        { label: '复制', role: 'copy' },
+        { label: '粘贴', role: 'paste' },
+        { label: '全选', role: 'selectAll' },
+      ],
+    },
+    {
+      label: '视图',
+      submenu: [
+        { label: '刷新页面', role: 'reload' },
+        { label: '强制刷新', role: 'forceReload' },
+        { type: 'separator' },
+        { label: '实际大小', role: 'resetZoom' },
+        { label: '放大视图', role: 'zoomIn' },
+        { label: '缩小视图', role: 'zoomOut' },
+        { type: 'separator' },
+        { label: '切换全屏', role: 'togglefullscreen' },
+      ],
+    },
+    {
+      label: '窗口',
+      submenu: [
+        { label: '最小化', role: 'minimize' },
+        { label: '关闭窗口', role: 'close' },
+      ],
+    },
+    {
+      label: '帮助',
+      submenu: [
+        {
+          label: '杂图预审使用指南',
+          click: () => sendMenuAction('open-help'),
+        },
+        {
+          label: 'AI 模型配置...',
+          click: () => sendMenuAction('open-vlm'),
+        },
+        { type: 'separator' },
+        {
+          label: '检查更新与版本说明',
+          click: () => sendMenuAction('open-update'),
+        },
+        {
+          label: '打赏作者 ☕',
+          click: () => sendMenuAction('open-donate'),
+        },
+      ],
+    },
+  ];
+  return Menu.buildFromTemplate(template);
+}
 
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
@@ -13,7 +98,7 @@ function createWindow(): BrowserWindow {
     minWidth: 1120,
     minHeight: 720,
     title: '文件处理',
-    backgroundColor: '#f3f6fb',
+    backgroundColor: '#f5f5f7',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -97,11 +182,13 @@ app.whenReady().then(async () => {
     console.error('Failed to start sidecar:', err);
   }
 
+  Menu.setApplicationMenu(buildChineseMenu());
   mainWindow = createWindow();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      mainWindow = createWindow();
+      Menu.setApplicationMenu(buildChineseMenu());
+  mainWindow = createWindow();
     }
   });
 });

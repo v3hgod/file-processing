@@ -61,6 +61,53 @@ def resolve_node_by_path(
     return current_id
 
 
+def ensure_node_by_path(
+    conn: sqlite3.Connection,
+    path_segments: tuple[str, ...],
+) -> str | None:
+    """Resolve an existing taxonomy path or dynamically create new leaf subcategory on demand."""
+    if not path_segments:
+        return None
+    root_name = path_segments[0]
+    root_row = conn.execute(
+        "SELECT id FROM taxonomy_nodes WHERE parent_id IS NULL AND name = ?",
+        (root_name,),
+    ).fetchone()
+    if root_row is None:
+        return resolve_node_by_path(conn, path_segments)
+
+    parent_id: str = root_row["id"]
+    for idx, raw_segment in enumerate(path_segments[1:], start=1):
+        segment = raw_segment.strip()[:24]
+        if not segment:
+            continue
+        row = conn.execute(
+            "SELECT id FROM taxonomy_nodes WHERE parent_id = ? AND name = ?",
+            (parent_id, segment),
+        ).fetchone()
+        if row is not None:
+            parent_id = row["id"]
+            continue
+
+        # Dynamically create new AI-discovered subcategory under valid level-1 category
+        node_id = f"node_{uuid.uuid4().hex[:10]}"
+        base_slug = f"{slugify_segment(segment)}-{uuid.uuid4().hex[:4]}"
+        folder_name = sanitize_folder_name(segment)
+        node_kind = "category" if idx == 1 else "subcategory"
+        conn.execute(
+            """
+            INSERT INTO taxonomy_nodes (
+                id, parent_id, media_type, name, slug, level, node_kind,
+                folder_name, sort_order, is_enabled, is_system
+            ) VALUES (?, ?, 'photo', ?, ?, ?, ?, ?, 90, 1, 0)
+            """,
+            (node_id, parent_id, segment, base_slug, idx, node_kind, folder_name),
+        )
+        parent_id = node_id
+
+    return parent_id
+
+
 def build_taxonomy_tree(
     conn: sqlite3.Connection,
     media_type: str | None = None,

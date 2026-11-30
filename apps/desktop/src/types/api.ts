@@ -22,6 +22,7 @@ export interface MediaSource {
   label: string;
   enabled_media_types: string[];
   watch_enabled: boolean;
+  is_locked?: boolean;
   last_scanned_at: string | null;
   asset_count: number;
   created_at: string;
@@ -42,6 +43,7 @@ export interface ScanStatus {
 
 export interface AssetItem {
   id: string;
+  source_id?: string | null;
   media_type: string;
   file_name: string;
   extension: string;
@@ -58,6 +60,9 @@ export interface AssetItem {
   primary_confidence: number | null;
   classification_reason: string | null;
   preview_status: string;
+  is_locked?: boolean;
+  source_locked?: boolean;
+  tags?: string[];
   camera_model: string | null;
   latitude: number | null;
   longitude: number | null;
@@ -90,12 +95,41 @@ export interface AiStatus {
   };
 }
 
+export interface AiModelOption {
+  id: string;
+  label: string;
+}
+
+export interface AiProviderPreset {
+  id: string;
+  name: string;
+  vendor: string;
+  region: string;
+  protocol: 'ollama' | 'openai_compat' | 'anthropic';
+  default_base_url: string;
+  default_model: string;
+  models: AiModelOption[];
+  key_placeholder: string;
+  key_hint: string;
+  needs_key: boolean;
+}
+
 export interface VlmConfig {
   enabled: boolean;
-  provider: 'ollama' | 'openai_compat';
+  preset_id?: string;
+  provider: 'ollama' | 'openai_compat' | 'anthropic';
   base_url: string;
   model: string;
   api_key: string;
+  has_api_key?: boolean;
+  custom_prompt?: string;
+}
+
+export interface VlmTestResult {
+  ok: boolean;
+  latency_ms: number;
+  reply?: string;
+  message: string;
 }
 
 export interface TimelineGroup {
@@ -105,10 +139,19 @@ export interface TimelineGroup {
   items: AssetItem[];
 }
 
+export interface AlbumThemeItem {
+  id: string;
+  name: string;
+  icon: string;
+  is_system: boolean;
+}
+
 export interface AlbumItem {
   id: string;
   title: string;
   album_type: 'event_auto' | 'folder_inherited' | 'virtual_curated';
+  theme_category?: string;
+  is_locked?: boolean;
   physical_folder_name: string | null;
   cover_asset_id: string | null;
   start_at: string | null;
@@ -118,12 +161,49 @@ export interface AlbumItem {
   asset_count: number;
 }
 
+export interface TagDefinition {
+  id: string;
+  name: string;
+  category: string;
+  emoji: string;
+  color: string;
+  is_system: boolean;
+  asset_count: number;
+}
+
 export interface PersonItem {
   id: string;
   name: string | null;
   display_label: string;
   cover_face_id: string | null;
+  cover_asset_id?: string | null;
+  is_hidden?: boolean;
   asset_count: number;
+}
+
+export interface SimilarPersonPair {
+  target_id: string;
+  target_label: string;
+  target_cover_face_id: string | null;
+  target_count: number;
+  source_id: string;
+  source_label: string;
+  source_cover_face_id: string | null;
+  source_count: number;
+  similarity: number;
+  co_occur_count: number;
+}
+
+export interface RecoverableAssetItem {
+  id: string;
+  file_name: string;
+  current_path: string;
+  file_size: number;
+  width: number | null;
+  height: number | null;
+  triage_status: string;
+  junk_reason: string | null;
+  captured_at: string | null;
 }
 
 export interface PlaceStat {
@@ -154,9 +234,21 @@ export interface ProposalItem {
   status: 'pending' | 'approved' | 'modified' | 'rejected' | 'executed';
 }
 
+export interface ExecutionSampleItem {
+  src_name: string;
+  dst_name: string;
+  action: string;
+  status: string;
+}
+
 export interface ExecutionBatchItem {
   id: string;
   mode: 'move' | 'copy' | 'rename' | 'dedup';
+  batch_category?: string;
+  category_key?: 'move' | 'copy' | 'rename' | 'dedup' | string;
+  category_label?: string;
+  type_description?: string;
+  can_rollback?: boolean;
   target_root: string;
   total_count: number;
   success_count: number;
@@ -165,6 +257,26 @@ export interface ExecutionBatchItem {
   created_at: string;
   completed_at: string | null;
   rolled_back_at: string | null;
+  sample_items?: ExecutionSampleItem[];
+}
+
+export interface ExecutionBatchesResponse {
+  items: ExecutionBatchItem[];
+  counts?: {
+    all: number;
+    move: number;
+    copy: number;
+    archive: number;
+    rename: number;
+    dedup: number;
+  };
+  summary?: {
+    total_batches: number;
+    total_files: number;
+    total_success: number;
+    rollback_ready_count: number;
+    rolled_back_count: number;
+  };
 }
 
 export interface DuplicateGroupItem {
@@ -288,12 +400,105 @@ export interface UpdateDownloadState {
   verified_sha256: boolean;
 }
 
+export interface SmartCollection {
+  id: string;
+  title: string;
+  subtitle: string;
+  accent: string;
+  asset_count: number;
+  cover_asset_ids: string[];
+  filter: {
+    media_kind?: string;
+    dominant_subject?: string;
+    themes?: string[];
+  };
+}
+
+export interface GalleryFacets {
+  devices: Array<{ value: string; label: string; count: number }>;
+  sources: Array<{ id: string; label: string; count: number }>;
+  media_types: Array<{ id: string; label: string; count: number }>;
+  people: Array<{ id: string; label: string; cover_face_id: string | null; asset_count: number }>;
+  places: Array<{ city: string; label: string; asset_count: number }>;
+  themes: Array<{ label: string; emoji: string; asset_count: number }>;
+  years: string[];
+  months?: string[];
+  smart_collections: SmartCollection[];
+}
+
+export interface GalleryFilterState {
+  device: string;
+  sourceId: string;
+  mediaKind: string;
+  personIds: string[];
+  cities: string[];
+  themes: string[];
+  tags?: string[];
+  year: string;
+  yearMonth?: string;
+}
+
+export interface UserPreferences {
+  theme_mode: 'light' | 'auto';
+  accent_color: string;
+  density: 'compact' | 'standard' | 'relaxed';
+  grid_thumb_size: number;
+  show_card_badges: boolean;
+  show_donate_card: boolean;
+  default_organize_mode: 'copy' | 'move';
+  default_target_root: string;
+  default_junk_strategy: 'quarantine' | 'receipts';
+  materialize_event_albums: boolean;
+  default_rename_template: string;
+  custom_rename_presets: Array<{ id: string; name: string; template: string }>;
+  cluster_custom_enabled: boolean;
+  cluster_max_gap_hours: number;
+  cluster_max_distance_km: number;
+  cluster_min_assets: number;
+  confirm_batch_threshold: number;
+  offline_privacy_lock: boolean;
+}
+
+export interface KnowledgeGraphNode {
+  id: string;
+  kind: 'hub' | 'category' | 'person' | 'city' | 'tag' | 'album';
+  label: string;
+  subtitle: string;
+  count: number;
+  cover_asset_id?: string | null;
+  cover_face_id?: string | null;
+  filter: {
+    node_id?: string;
+    person_id?: string;
+    city?: string;
+    tag?: string;
+    album_id?: string;
+  };
+}
+
+export interface KnowledgeGraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  relation: string;
+  weight: number;
+}
+
+export interface KnowledgeGraphResponse {
+  total_assets: number;
+  nodes: KnowledgeGraphNode[];
+  edges: KnowledgeGraphEdge[];
+}
+
 export type ActiveView =
   | 'home'
+  | 'library'
   | 'mindmap'
   | 'timeline'
   | 'albums'
   | 'people'
   | 'places'
+  | 'tags'
   | 'dedup'
-  | 'organize';
+  | 'organize'
+  | 'settings';

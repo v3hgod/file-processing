@@ -61,7 +61,96 @@ _GLOBAL_CITY_ZH: dict[str, str] = {
     "Melbourne": "墨尔本",
     "Toronto": "多伦多",
     "Vancouver": "温哥华",
+    "Kópavogur": "雷克雅未克",
+    "Reykjavik": "雷克雅未克",
+    # Fallback Pinyin / County -> Chinese Prefecture-Level City (地级市)
+    "Nanle": "濮阳市",
+    "Puyang": "濮阳市",
+    "Qingfeng": "濮阳市",
+    "Nanyang": "南阳市",
+    "Fangcheng Chengguanzhen": "南阳市",
+    "Dengzhou": "南阳市",
+    "Ci Xian": "邯郸市",
+    "Daming": "邯郸市",
+    "Handan": "邯郸市",
+    "Danjiangkou": "十堰市",
+    "Shiyan": "十堰市",
+    "Xiangyang": "襄阳市",
+    "Xiangfan": "襄阳市",
+    "Qingyang": "庆阳市",
+    "Hangzhou": "杭州市",
+    "Nanjing": "南京市",
+    "Kaifeng": "开封市",
+    "Shaoxing": "绍兴市",
+    "Taizhou": "台州市",
+    "Qingdao": "青岛市",
+    "Jinan": "济南市",
+    "Dezhou": "德州市",
+    "Lishui": "丽水市",
+    "Jingdezhen": "景德镇市",
 }
+
+_PROVINCE_ZH: dict[str, str] = {
+    "Henan": "河南省",
+    "Hebei": "河北省",
+    "Hubei": "湖北省",
+    "Shandong": "山东省",
+    "Shanxi": "山西省",
+    "Shaanxi": "陕西省",
+    "Jiangsu": "江苏省",
+    "Zhejiang": "浙江省",
+    "Anhui": "安徽省",
+    "Jiangxi": "江西省",
+    "Fujian": "福建省",
+    "Guangdong": "广东省",
+    "Hunan": "湖南省",
+    "Sichuan": "四川省",
+    "Yunnan": "云南省",
+    "Guizhou": "贵州省",
+    "Gansu": "甘肃省",
+    "Capital Region": "首都大区",
+    "北京": "北京市",
+    "上海": "上海市",
+    "天津": "天津市",
+    "重庆": "重庆市",
+}
+
+
+@lru_cache(maxsize=1)
+def _china_lookup_tables() -> tuple[dict[str, str], dict[str, str]]:
+    """Build province and prefecture short-name -> canonical full Chinese name maps."""
+    prov_map: dict[str, str] = {}
+    city_map: dict[str, str] = {}
+    for entry in _load_china_cities():
+        prov = str(entry.get("province") or "").strip()
+        city = str(entry.get("city") or "").strip()
+        if prov:
+            prov_map[prov] = prov
+            for suffix in ("省", "市", "自治区", "特别行政区"):
+                if prov.endswith(suffix) and len(prov) > len(suffix) + 1:
+                    prov_map[prov[: -len(suffix)]] = prov
+        if city:
+            city_map[city] = city
+            if city.endswith("市") and len(city) >= 3:
+                city_map[city[:-1]] = city
+    return prov_map, city_map
+
+
+def normalize_place_labels(
+    country: str | None, province: str | None, city: str | None
+) -> tuple[str | None, str | None, str | None]:
+    """Normalize province and city to Chinese prefecture-level city names (地级市)."""
+    prov_tbl, city_tbl = _china_lookup_tables()
+    c_raw = (country or "").strip()
+    p_raw = (province or "").strip()
+    ct_raw = (city or "").strip()
+
+    c = _GLOBAL_COUNTRY_ZH.get(c_raw, c_raw or None)
+    p = _PROVINCE_ZH.get(p_raw) or prov_tbl.get(p_raw) or (p_raw or None)
+    ct = _GLOBAL_CITY_ZH.get(ct_raw) or city_tbl.get(ct_raw) or (ct_raw or None)
+    if ct and ct.endswith("县") and p == "河南省":
+        ct = "濮阳市" if "南乐" in ct or "清丰" in ct else ct
+    return c, p, ct
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,7 +197,7 @@ def resolve_gps_offline(lat: float, lon: float) -> GeoLocation | None:
             if dist < best_dist:
                 best_dist = dist
                 best_city = entry
-        if best_city is not None and best_dist <= 160.0:
+        if best_city is not None and best_dist <= 220.0:
             return GeoLocation(
                 country=best_city["country"],
                 province=best_city["province"],
@@ -123,10 +212,11 @@ def resolve_gps_offline(lat: float, lon: float) -> GeoLocation | None:
             city_en = str(res.get("city") or "")
             state_en = str(res.get("state") or "") or None
             if country_en or city_en:
+                c_zh, p_zh, ct_zh = normalize_place_labels(country_en, state_en, city_en)
                 return GeoLocation(
-                    country=_GLOBAL_COUNTRY_ZH.get(country_en, country_en or "未知国家"),
-                    province=state_en,
-                    city=_GLOBAL_CITY_ZH.get(city_en, city_en or "未知城市"),
+                    country=c_zh or "未知国家",
+                    province=p_zh,
+                    city=ct_zh or p_zh or "未知城市",
                     distance_km=0.0,
                 )
         except Exception:

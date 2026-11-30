@@ -22,6 +22,8 @@ class RenamePreviewRequest(BaseModel):
     asset_ids: list[str] | None = None
     node_id: str | None = None
     album_id: str | None = None
+    person_id: str | None = None
+    city: str | None = None
     limit: int = Field(default=400, ge=1, le=1000)
 
 
@@ -32,6 +34,7 @@ class RenameExecuteItem(BaseModel):
 
 class RenameExecuteRequest(BaseModel):
     items: list[RenameExecuteItem] = Field(..., min_length=1)
+    scope_label: str | None = None
 
 
 @router.get("/presets")
@@ -64,6 +67,8 @@ def preview_rename(payload: RenamePreviewRequest, request: Request) -> dict[str,
             asset_ids=payload.asset_ids,
             node_id=payload.node_id,
             album_id=payload.album_id,
+            person_id=payload.person_id,
+            city=payload.city,
             limit=payload.limit,
         )
     return {
@@ -80,4 +85,5 @@ def execute_rename(payload: RenameExecuteRequest, request: Request) -> dict[str,
         return execute_rename_plan(
             conn,
             items=[it.model_dump() for it in payload.items],
+            scope_label=payload.scope_label,
         )

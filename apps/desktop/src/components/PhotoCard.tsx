@@ -1,3 +1,5 @@
+import { memo } from 'react';
+import { Lock } from 'lucide-react';
 import { buildThumbUrl } from '../api/client';
 import type { AssetItem } from '../types/api';
 
@@ -9,7 +11,7 @@ interface PhotoCardProps {
   onToggleCheck?: (assetId: string) => void;
 }
 
-export function PhotoCard({
+export const PhotoCard = memo(function PhotoCard({
   asset,
   onSelect,
   selectable = false,
@@ -17,6 +19,7 @@ export function PhotoCard({
   onToggleCheck,
 }: PhotoCardProps) {
   const isJunk = asset.triage_status === 'junk_suspected' || asset.triage_status === 'junk_confirmed';
+  const isLocked = Boolean(asset.is_locked || asset.source_locked);
 
   return (
     <div
@@ -33,9 +36,34 @@ export function PhotoCard({
         }
         onSelect(asset);
       }}
-      title={`${asset.file_name}\n${asset.current_path}\n提示：可拖拽到左侧脑图节点修改分类`}
+      title={`${asset.file_name}\n${asset.current_path}${isLocked ? '\n🔒 已锁定保护：只新增不删减、不调整' : '\n提示：可拖拽到左侧脑图节点修改分类'}`}
     >
-      <img src={buildThumbUrl(asset.id)} alt={asset.file_name} loading="lazy" />
+      <img src={buildThumbUrl(asset.id)} alt={asset.file_name} loading="lazy" decoding="async" />
+
+      {isLocked && (
+        <span
+          className="photo-lock-badge"
+          style={{
+            position: 'absolute',
+            top: 6,
+            left: 6,
+            zIndex: 3,
+            background: 'rgba(29, 29, 31, 0.82)',
+            color: '#fbbf24',
+            borderRadius: 999,
+            padding: '2px 6px',
+            fontSize: 10,
+            fontWeight: 700,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 3,
+          }}
+          title={asset.source_locked ? '所属图库源已锁定' : '照片已锁定'}
+        >
+          <Lock size={10} />
+          已锁
+        </span>
+      )}
 
       {selectable && onToggleCheck && (
         <label
@@ -47,7 +75,7 @@ export function PhotoCard({
             width: 22,
             height: 22,
             borderRadius: 6,
-            background: checked ? '#2563eb' : 'rgba(15, 23, 42, 0.56)',
+            background: checked ? 'var(--accent)' : 'rgba(11, 28, 48, 0.56)',
             border: '1.5px solid #fff',
             display: 'flex',
             alignItems: 'center',
@@ -65,18 +93,18 @@ export function PhotoCard({
               width: 14,
               height: 14,
               margin: 0,
-              accentColor: '#2563eb',
+              accentColor: 'var(--accent)',
               cursor: 'pointer',
             }}
           />
         </label>
       )}
 
-      {isJunk ? (
+      {!isLocked && isJunk ? (
         <span className="photo-badge-top photo-badge-junk">
           疑似废片 · {asset.junk_reason || '待确认'}
         </span>
-      ) : asset.node_name ? (
+      ) : !isLocked && asset.node_name ? (
         <span className="photo-badge-top">{asset.node_name}</span>
       ) : null}
 
@@ -90,4 +118,4 @@ export function PhotoCard({
       </div>
     </div>
   );
-}
+});

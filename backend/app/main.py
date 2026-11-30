@@ -19,7 +19,7 @@ from app.plugins.photo.clip_engine import ClipEngine
 from app.plugins.photo.face_engine import FaceEngine
 from app.plugins.photo.fast_meta import PhotoAnalyzerPlugin
 from app.plugins.photo.ocr_engine import OcrEngine
-from app.routers import ai_people, assets, dedup, organize, rename, sources, system, taxonomy, views
+from app.routers import ai_people, assets, dedup, organize, rename, sources, system, tags, taxonomy, views
 from app.services.ai_pipeline import AiPipelineManager
 from app.services.events import event_bus
 from app.services.scanner import ScanManager
@@ -148,6 +148,7 @@ def create_app(
     app.include_router(dedup.router)
     app.include_router(ai_people.router)
     app.include_router(rename.router)
+    app.include_router(tags.router)
     app.include_router(system.router)
     return app
 

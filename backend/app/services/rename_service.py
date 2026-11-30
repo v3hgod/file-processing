@@ -101,12 +101,17 @@ def build_rename_preview(
     asset_ids: list[str] | None = None,
     node_id: str | None = None,
     album_id: str | None = None,
+    person_id: str | None = None,
+    city: str | None = None,
     limit: int = 400,
 ) -> list[dict[str, Any]]:
     """Compute preview `old_name -> new_name` without modifying disk files."""
-    where = ["a.is_missing = 0"]
+    where = ["a.is_missing = 0", "COALESCE(a.is_locked, 0) = 0", "COALESCE(ms.is_locked, 0) = 0"]
     params: list[Any] = []
-    joins = ["LEFT JOIN photo_details pd ON pd.asset_id = a.id"]
+    joins = [
+        "LEFT JOIN photo_details pd ON pd.asset_id = a.id",
+        "LEFT JOIN media_sources ms ON ms.id = a.source_id",
+    ]
 
     if asset_ids:
         ph = ",".join("?" for _ in asset_ids)
@@ -116,6 +121,13 @@ def build_rename_preview(
         joins.append("JOIN album_assets aa ON aa.asset_id = a.id")
         where.append("aa.album_id = ?")
         params.append(album_id)
+    elif person_id:
+        joins.append("JOIN asset_faces af ON af.asset_id = a.id")
+        where.append("af.person_id = ?")
+        params.append(person_id)
+    elif city:
+        where.append("(pd.city = ? OR pd.province = ?)")
+        params.extend([city, city])
     elif node_id:
         desc = get_descendant_ids(conn, node_id)
         ph = ",".join("?" for _ in desc)
@@ -237,16 +249,19 @@ def build_rename_preview(
 def execute_rename_plan(
     conn: sqlite3.Connection,
     items: list[dict[str, str]],
+    *,
+    scope_label: str | None = None,
 ) -> dict[str, Any]:
     """Execute user-approved rename pairs in place and log reversible batch history."""
     batch_id = uuid.uuid4().hex[:16]
     valid_items = [it for it in items if it.get("asset_id") and it.get("new_name")]
+    target_desc = (scope_label or "原地规则重命名").strip()[:120] or "原地规则重命名"
     conn.execute(
         """
         INSERT INTO execution_batches (id, mode, target_root, total_count, status)
-        VALUES (?, 'rename', '原地规则重命名', ?, 'running')
+        VALUES (?, 'rename', ?, ?, 'running')
         """,
-        (batch_id, len(valid_items)),
+        (batch_id, target_desc, len(valid_items)),
     )
     conn.commit()
 
@@ -256,11 +271,36 @@ def execute_rename_plan(
     for entry in valid_items:
         aid = entry["asset_id"]
         row = conn.execute(
-            "SELECT id, file_name, current_path, primary_node_id FROM assets WHERE id = ?",
+            """
+            SELECT a.id, a.file_name, a.current_path, a.primary_node_id,
+                   COALESCE(a.is_locked, 0) AS a_lock, COALESCE(ms.is_locked, 0) AS s_lock
+            FROM assets a
+            LEFT JOIN media_sources ms ON ms.id = a.source_id
+            WHERE a.id = ?
+            """,
             (aid,),
         ).fetchone()
         if row is None:
             failed_count += 1
+            continue
+        if row["a_lock"] or row["s_lock"]:
+            conn.execute(
+                """
+                INSERT INTO execution_items (
+                    id, batch_id, asset_id, action, src_path, dst_path,
+                    src_node_id, dst_node_id, status, error_message
+                ) VALUES (?, ?, ?, 'rename', ?, ?, ?, ?, 'skipped', '照片或图库已锁定保护')
+                """,
+                (
+                    uuid.uuid4().hex,
+                    batch_id,
+                    aid,
+                    row["current_path"],
+                    row["current_path"],
+                    row["primary_node_id"],
+                    row["primary_node_id"],
+                ),
+            )
             continue
 
         src = Path(row["current_path"])

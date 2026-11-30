@@ -9,7 +9,11 @@ interface RenameModalProps {
   assetIds?: string[];
   nodeId?: string | null;
   albumId?: string | null;
+  personId?: string | null;
+  city?: string | null;
   scopeLabel: string;
+  defaultTemplate?: string;
+  customPresets?: Array<{ id: string; name: string; template: string }>;
   onCompleted: () => Promise<void>;
 }
 
@@ -19,36 +23,61 @@ export function RenameModal({
   assetIds,
   nodeId,
   albumId,
+  personId,
+  city,
   scopeLabel,
+  defaultTemplate,
+  customPresets = [],
   onCompleted,
 }: RenameModalProps) {
   const [presets, setPresets] = useState<RenamePreset[]>([]);
   const [variables, setVariables] = useState<RenameVariable[]>([]);
-  const [template, setTemplate] = useState('{YYYYMMDD}_{地点}_{小类}_{序号}');
+  const [template, setTemplate] = useState(defaultTemplate || '{YYYYMMDD}_{地点}_{小类}_{序号}');
+  const [forceGlobal, setForceGlobal] = useState(false);
   const [items, setItems] = useState<RenamePreviewItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
 
+  const hasNarrowScope = Boolean(
+    (assetIds && assetIds.length > 0) ||
+      albumId ||
+      personId ||
+      city ||
+      (nodeId && nodeId !== 'domain_photo'),
+  );
+  const effectiveScopeLabel = forceGlobal ? '全部已扫描未锁定照片' : scopeLabel;
+
   useEffect(() => {
     if (!open) return;
     setResultMsg(null);
+    setForceGlobal(false);
+    if (defaultTemplate) {
+      setTemplate(defaultTemplate);
+    }
     void api.getRenamePresets().then((res) => {
       setPresets(res.presets);
       setVariables(res.variables);
     });
-  }, [open]);
+  }, [open, defaultTemplate]);
 
   const runPreview = async (tpl: string) => {
     if (!tpl.trim()) return;
     setLoading(true);
     try {
-      const res = await api.previewRename({
-        template: tpl,
-        asset_ids: assetIds && assetIds.length > 0 ? assetIds : undefined,
-        node_id: !assetIds?.length && !albumId ? nodeId ?? undefined : undefined,
-        album_id: !assetIds?.length ? albumId ?? undefined : undefined,
-      });
+      const res = forceGlobal
+        ? await api.previewRename({ template: tpl, node_id: 'domain_photo' })
+        : await api.previewRename({
+            template: tpl,
+            asset_ids: assetIds && assetIds.length > 0 ? assetIds : undefined,
+            album_id: !assetIds?.length ? albumId ?? undefined : undefined,
+            person_id: !assetIds?.length && !albumId ? personId ?? undefined : undefined,
+            city: !assetIds?.length && !albumId && !personId ? city ?? undefined : undefined,
+            node_id:
+              !assetIds?.length && !albumId && !personId && !city
+                ? nodeId ?? undefined
+                : undefined,
+          });
       setItems(res.items);
     } finally {
       setLoading(false);
@@ -62,11 +91,12 @@ export function RenameModal({
     }, 180);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, template, nodeId, albumId, assetIds?.length]);
+  }, [open, template, nodeId, albumId, personId, city, forceGlobal, assetIds?.length]);
 
   if (!open) return null;
 
   const changedItems = items.filter((it) => it.changed);
+  const allPresets = [...presets, ...customPresets];
 
   const handleExecute = async () => {
     if (changedItems.length === 0) return;
@@ -74,9 +104,10 @@ export function RenameModal({
     try {
       const res = await api.executeRename(
         changedItems.map((it) => ({ asset_id: it.asset_id, new_name: it.new_name })),
+        `规则重命名 · ${effectiveScopeLabel}`,
       );
       setResultMsg(
-        `已完成重命名：成功 ${res.success_count} 项，失败 ${res.failed_count} 项（批号 ${res.batch_id}，可在审核台或首页一键撤销）`,
+        `已完成重命名：成功 ${res.success_count} 项，失败 ${res.failed_count} 项（批号 ${res.batch_id}，可在审核台执行历史按类型查看或一键撤销）`,
       );
       await onCompleted();
       await runPreview(template);
@@ -88,38 +119,69 @@ export function RenameModal({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
+        className="modal-dialog"
         onClick={(e) => e.stopPropagation()}
         style={{
-          background: '#fff',
-          borderRadius: 16,
-          padding: 22,
-          width: 780,
-          maxWidth: '95vw',
+          width: 'min(820px, 95vw)',
           maxHeight: '88vh',
           display: 'flex',
           flexDirection: 'column',
           gap: 14,
-          boxShadow: '0 24px 60px rgba(15,23,42,0.3)',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
           <div>
-            <div style={{ fontSize: 16, fontWeight: 800 }}>✨ 按场景、属性与类型一键规则命名</div>
-            <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
-              当前作用域：{scopeLabel}（共 {items.length} 张照片，重名自动编号且支持一键撤销还原）
+            <div style={{ fontSize: 16.5, fontWeight: 800, color: 'var(--text-primary)' }}>
+              ✨ 按场景、属性与类型一键规则命名
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4, flexWrap: 'wrap' }}>
+              <span
+                style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  padding: '2px 10px',
+                  borderRadius: 999,
+                  background: hasNarrowScope && !forceGlobal ? 'var(--accent-soft)' : 'var(--bg-muted)',
+                  color: hasNarrowScope && !forceGlobal ? 'var(--accent)' : 'var(--text-secondary)',
+                  border: hasNarrowScope && !forceGlobal ? '1px solid var(--accent-border)' : '1px solid var(--border-subtle)',
+                }}
+              >
+                当前作用域：{effectiveScopeLabel}（{items.length} 张可改）
+              </span>
+              {hasNarrowScope && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 24, fontSize: 11.5, padding: '0 8px' }}
+                  onClick={() => setForceGlobal((v) => !v)}
+                >
+                  {forceGlobal ? '返回限定范围' : '切换为全库命名'}
+                </button>
+              )}
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748b' }}
+            style={{
+              border: 'none',
+              background: 'var(--bg-muted)',
+              borderRadius: '50%',
+              width: 30,
+              height: 30,
+              cursor: 'pointer',
+              color: 'var(--text-secondary)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
           >
-            <X size={18} />
+            <X size={16} />
           </button>
         </div>
 
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          {presets.map((p) => (
+          {allPresets.map((p) => (
             <button
               key={p.id}
               type="button"

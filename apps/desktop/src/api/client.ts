@@ -1,25 +1,34 @@
 import type {
+  AiProviderPreset,
   AiStatus,
   AlbumItem,
+  AlbumThemeItem,
   AssetItem,
   DedupGroupsResponse,
   DedupSettings,
-  ExecutionBatchItem,
+  ExecutionBatchesResponse,
+  GalleryFacets,
+  KnowledgeGraphResponse,
   MediaSource,
   PersonItem,
   PlaceStat,
   ProposalItem,
+  RecoverableAssetItem,
   RenamePreset,
   RenamePreviewItem,
   RenameVariable,
   ScanStatus,
+  SimilarPersonPair,
   SystemOverview,
+  TagDefinition,
   TaxonomyNode,
   TimelineGroup,
   UpdateCheckResult,
   UpdateConfig,
   UpdateDownloadState,
+  UserPreferences,
   VlmConfig,
+  VlmTestResult,
 } from '../types/api';
 
 interface ConnectionInfo {
@@ -44,22 +53,22 @@ export async function initApiConnection(): Promise<ConnectionInfo> {
   return cachedConnection;
 }
 
-export function buildThumbUrl(assetId: string): string {
+function buildAuthUrl(path: string): string {
   const { baseUrl, token } = cachedConnection;
   const suffix = token ? `?token=${encodeURIComponent(token)}` : '';
-  return `${baseUrl}/api/media/${assetId}/thumb${suffix}`;
+  return `${baseUrl}${path}${suffix}`;
 }
 
-export function buildOriginalUrl(assetId: string): string {
-  const { baseUrl, token } = cachedConnection;
-  const suffix = token ? `?token=${encodeURIComponent(token)}` : '';
-  return `${baseUrl}/api/media/${assetId}/original${suffix}`;
+export function buildThumbUrl(assetId: string): string {
+  return buildAuthUrl(`/api/media/${assetId}/thumb`);
+}
+
+export function buildPreviewUrl(assetId: string): string {
+  return buildAuthUrl(`/api/media/${assetId}/preview`);
 }
 
 export function buildFaceThumbUrl(faceId: string): string {
-  const { baseUrl, token } = cachedConnection;
-  const suffix = token ? `?token=${encodeURIComponent(token)}` : '';
-  return `${baseUrl}/api/faces/${faceId}/thumb${suffix}`;
+  return buildAuthUrl(`/api/faces/${faceId}/thumb`);
 }
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -100,6 +109,11 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ watch_enabled: watchEnabled }),
     }),
+  toggleSourceLock: (id: string, isLocked: boolean) =>
+    apiFetch<{ id: string; is_locked: boolean }>(`/api/sources/${id}/lock`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_locked: isLocked }),
+    }),
   triggerScan: (sourceIds?: string[]) =>
     apiFetch<ScanStatus>('/api/sources/scan', {
       method: 'POST',
@@ -110,6 +124,10 @@ export const api = {
   getTaxonomyTree: (includeDisabled = false) =>
     apiFetch<{ roots: TaxonomyNode[] }>(
       `/api/taxonomy/tree?media_type=photo&include_disabled=${includeDisabled}`,
+    ),
+  getKnowledgeGraph: (maxPerKind = 8) =>
+    apiFetch<KnowledgeGraphResponse>(
+      `/api/taxonomy/knowledge-graph?max_per_kind=${maxPerKind}`,
     ),
   createNode: (parentId: string, name: string) =>
     apiFetch<{ id: string; name: string }>('/api/taxonomy/nodes', {
@@ -138,33 +156,181 @@ export const api = {
     }
     return apiFetch<{ total: number; items: AssetItem[] }>(`/api/assets?${sp.toString()}`);
   },
-  getTimeline: (triageStatus = 'all', q = '') => {
-    const sp = new URLSearchParams({ triage_status: triageStatus });
-    if (q) sp.set('q', q);
-    return apiFetch<{ total: number; groups: TimelineGroup[] }>(`/api/timeline?${sp.toString()}`);
+  getTimeline: (params: {
+    triageStatus?: string;
+    granularity?: 'year' | 'month' | 'day';
+    q?: string;
+    sourceId?: string;
+    device?: string;
+    mediaKind?: string;
+    personIds?: string[];
+    cities?: string[];
+    themes?: string[];
+    tags?: string[];
+    year?: string;
+    yearMonth?: string;
+    lockedOnly?: boolean;
+    limit?: number;
+    offset?: number;
+  } = {}) => {
+    const sp = new URLSearchParams({
+      triage_status: params.triageStatus ?? 'all',
+      granularity: params.granularity ?? 'month',
+      limit: String(params.limit ?? 300),
+      offset: String(params.offset ?? 0),
+    });
+    if (params.q) sp.set('q', params.q);
+    if (params.sourceId) sp.set('source_id', params.sourceId);
+    if (params.device) sp.set('device', params.device);
+    if (params.mediaKind && params.mediaKind !== 'all') sp.set('media_kind', params.mediaKind);
+    if (params.personIds?.length) sp.set('person_ids', params.personIds.join(','));
+    if (params.cities?.length) sp.set('cities', params.cities.join(','));
+    if (params.themes?.length) sp.set('themes', params.themes.join(','));
+    if (params.tags?.length) sp.set('tags', params.tags.join(','));
+    if (params.year && params.year !== 'all') sp.set('year', params.year);
+    if (params.yearMonth && params.yearMonth !== 'all') sp.set('year_month', params.yearMonth);
+    if (params.lockedOnly !== undefined) sp.set('locked_only', String(params.lockedOnly));
+    return apiFetch<{ total: number; years: string[]; groups: TimelineGroup[] }>(
+      `/api/timeline?${sp.toString()}`,
+    );
   },
+  getGalleryFacets: () => apiFetch<GalleryFacets>('/api/gallery/facets'),
   assignNode: (assetId: string, nodeId: string, triageStatus?: string) =>
     apiFetch<{ asset_id: string; node_id: string }>(`/api/assets/${assetId}/assign-node`, {
       method: 'PATCH',
       body: JSON.stringify({ node_id: nodeId, triage_status: triageStatus }),
     }),
   batchAssignNode: (assetIds: string[], nodeId: string) =>
-    apiFetch<{ updated_count: number }>('/api/assets/batch-assign-node', {
+    apiFetch<{ updated_count: number; skipped_locked?: number }>('/api/assets/batch-assign-node', {
       method: 'POST',
       body: JSON.stringify({ asset_ids: assetIds, node_id: nodeId, triage_status: 'normal' }),
     }),
+  toggleAssetLock: (assetId: string, isLocked: boolean) =>
+    apiFetch<{ id: string; is_locked: boolean }>(`/api/assets/${assetId}/lock`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_locked: isLocked }),
+    }),
+  batchToggleAssetLock: (assetIds: string[], isLocked: boolean) =>
+    apiFetch<{ updated: number; is_locked: boolean }>('/api/assets/batch-lock', {
+      method: 'POST',
+      body: JSON.stringify({ asset_ids: assetIds, is_locked: isLocked }),
+    }),
+
+  listAlbumThemes: () => apiFetch<{ items: AlbumThemeItem[] }>('/api/album-themes'),
+  createAlbumTheme: (name: string, icon = '📁') =>
+    apiFetch<AlbumThemeItem>('/api/album-themes', {
+      method: 'POST',
+      body: JSON.stringify({ name, icon }),
+    }),
+  deleteAlbumTheme: (themeId: string) =>
+    apiFetch<{ deleted: string }>(`/api/album-themes/${themeId}`, { method: 'DELETE' }),
 
   listAlbums: () => apiFetch<{ items: AlbumItem[] }>('/api/albums'),
   reclusterAlbums: () =>
     apiFetch<{ albums_created: number; assets_grouped: number }>('/api/albums/recluster', {
       method: 'POST',
     }),
-  createAlbum: (title: string, assetIds: string[] = []) =>
-    apiFetch<{ id: string; title: string }>('/api/albums', {
+  createAlbum: (title: string, assetIds: string[] = [], themeCategory = '事件主题') =>
+    apiFetch<{ id: string; title: string; theme_category: string }>('/api/albums', {
       method: 'POST',
-      body: JSON.stringify({ title, asset_ids: assetIds }),
+      body: JSON.stringify({ title, asset_ids: assetIds, theme_category: themeCategory }),
     }),
-  listPeople: () => apiFetch<{ items: PersonItem[] }>('/api/people'),
+  updateAlbum: (
+    albumId: string,
+    payload: {
+      title?: string;
+      theme_category?: string;
+      is_locked?: boolean;
+      description?: string;
+      cover_asset_id?: string;
+    },
+  ) =>
+    apiFetch<{
+      id: string;
+      title: string;
+      theme_category: string;
+      is_locked: boolean;
+      cover_asset_id?: string | null;
+    }>(
+      `/api/albums/${albumId}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
+  deleteAlbum: (albumId: string) =>
+    apiFetch<{ deleted: string; title: string }>(`/api/albums/${albumId}`, {
+      method: 'DELETE',
+    }),
+  addAssetsToAlbum: (albumId: string, assetIds: string[]) =>
+    apiFetch<{ album_id: string; added: number }>(`/api/albums/${albumId}/assets`, {
+      method: 'POST',
+      body: JSON.stringify({ asset_ids: assetIds }),
+    }),
+  removeAssetsFromAlbum: (albumId: string, assetIds: string[]) =>
+    apiFetch<{ album_id: string; removed: number; skipped_locked?: number }>(`/api/albums/${albumId}/assets/remove`, {
+      method: 'POST',
+      body: JSON.stringify({ asset_ids: assetIds }),
+    }),
+  smartCurateAlbum: (payload: {
+    album_id?: string;
+    title?: string;
+    theme_category?: string;
+    prompt_keywords: string;
+    scope_type?: 'all' | 'source' | 'node';
+    scope_id?: string;
+    tag_name?: string;
+    asset_ids?: string[];
+    dry_run: boolean;
+  }) =>
+    apiFetch<{
+      dry_run: boolean;
+      total?: number;
+      items?: AssetItem[];
+      album_id?: string;
+      added?: number;
+      matched_total?: number;
+    }>('/api/albums/smart-curate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listTagCatalog: () => apiFetch<{ categories: string[]; items: TagDefinition[] }>('/api/tags/catalog'),
+  createTagDefinition: (payload: { name: string; category?: string; emoji?: string; color?: string }) =>
+    apiFetch<TagDefinition>('/api/tags/catalog', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateTagDefinition: (
+    tagId: string,
+    payload: { name?: string; category?: string; emoji?: string; color?: string },
+  ) =>
+    apiFetch<TagDefinition & { skipped_locked?: number }>(`/api/tags/catalog/${tagId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteTagDefinition: (tagId: string) =>
+    apiFetch<{ deleted: string }>(`/api/tags/catalog/${tagId}`, { method: 'DELETE' }),
+  getAssetTags: (assetId: string) =>
+    apiFetch<{ asset_id: string; items: Array<{ id: string; tag_value: string; source: string }> }>(
+      `/api/assets/${assetId}/tags`,
+    ),
+  batchUpdateAssetTags: (
+    assetIds: string[],
+    addTags: string[] = [],
+    removeTags: string[] = [],
+    allowLockedAppend = false,
+  ) =>
+    apiFetch<{ updated_assets: number; skipped_locked: number }>('/api/assets/batch-tags', {
+      method: 'POST',
+      body: JSON.stringify({
+        asset_ids: assetIds,
+        add_tags: addTags,
+        remove_tags: removeTags,
+        allow_locked_append: allowLockedAppend,
+      }),
+    }),
+  listPeople: (includeHidden = false) =>
+    apiFetch<{ hidden_count?: number; items: PersonItem[] }>(
+      `/api/people?include_hidden=${includeHidden}`,
+    ),
   renamePerson: (personId: string, name: string) =>
     apiFetch<{ id: string; name: string }>(`/api/people/${personId}`, {
       method: 'PATCH',
@@ -180,16 +346,60 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ is_hidden: isHidden }),
     }),
+  reclusterPeople: () =>
+    apiFetch<{
+      merged_clusters: number;
+      total_people: number;
+      merges: Array<{ from_label: string; to_label: string; similarity: number; moved_faces: number }>;
+    }>('/api/people/recluster', { method: 'POST' }),
+  moveAssetsToPerson: (assetIds: string[], targetPersonId: string, sourcePersonId?: string) =>
+    apiFetch<{ target_person_id: string; moved: number; added: number; skipped_locked: number }>(
+      '/api/people/move-assets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          asset_ids: assetIds,
+          target_person_id: targetPersonId,
+          source_person_id: sourcePersonId ?? null,
+        }),
+      },
+    ),
+  setPersonCover: (personId: string, payload: { asset_id?: string; face_id?: string }) =>
+    apiFetch<{ id: string; cover_face_id: string | null; cover_asset_id: string | null }>(
+      `/api/people/${personId}/cover`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
+  getPeopleMergeSuggestions: () =>
+    apiFetch<{ items: SimilarPersonPair[] }>('/api/people/merge-suggestions'),
+  dismissPeopleMerge: (personA: string, personB: string) =>
+    apiFetch<{ dismissed: string[] }>('/api/people/dismiss-merge', {
+      method: 'POST',
+      body: JSON.stringify({ person_a: personA, person_b: personB }),
+    }),
   getAiStatus: () => apiFetch<AiStatus>('/api/ai/status'),
-  triggerAiAnalysis: (force = false) =>
+  triggerAiAnalysis: (
+    force = false,
+    scopeType: 'all' | 'source' | 'album' | 'node' = 'all',
+    scopeId?: string,
+  ) =>
     apiFetch<AiStatus['progress']>('/api/ai/analyze-pending', {
       method: 'POST',
-      body: JSON.stringify({ force }),
+      body: JSON.stringify({ force, scope_type: scopeType, scope_id: scopeId ?? null }),
     }),
+  getVlmPresets: () =>
+    apiFetch<{ presets: AiProviderPreset[]; default_prompt: string }>('/api/ai/vlm-presets'),
   getVlmConfig: () => apiFetch<VlmConfig>('/api/ai/vlm-config'),
   updateVlmConfig: (cfg: VlmConfig) =>
-    apiFetch<{ saved: boolean }>('/api/ai/vlm-config', {
-      method: 'PUT',
+    apiFetch<{ saved: boolean; enabled: boolean; preset_id: string; model: string; has_api_key: boolean }>(
+      '/api/ai/vlm-config',
+      {
+        method: 'PUT',
+        body: JSON.stringify(cfg),
+      },
+    ),
+  testVlmConfig: (cfg: VlmConfig) =>
+    apiFetch<VlmTestResult>('/api/ai/vlm-test', {
+      method: 'POST',
       body: JSON.stringify(cfg),
     }),
   getPlacesStats: () => apiFetch<{ gps_total: number; places: PlaceStat[] }>('/api/places/stats'),
@@ -197,8 +407,22 @@ export const api = {
     query?: string;
     node_id?: string;
     album_id?: string;
+    person_id?: string;
+    person_ids?: string[];
+    source_id?: string;
+    device?: string;
+    media_kind?: string;
+    dominant_subject?: string;
     triage_status?: string;
     city?: string;
+    cities?: string[];
+    themes?: string[];
+    tags?: string[];
+    year?: string;
+    year_month?: string;
+    day?: string;
+    locked_only?: boolean;
+    limit?: number;
   }) =>
     apiFetch<{ total: number; items: AssetItem[] }>('/api/search', {
       method: 'POST',
@@ -209,17 +433,21 @@ export const api = {
     apiFetch<{
       mode: 'move' | 'copy';
       target_root: string;
+      in_place?: boolean;
       materialize_event_albums?: boolean;
       junk_strategy?: 'quarantine' | 'receipts';
     }>('/api/organize/settings'),
   generateProposals: (payload: {
-    target_root: string;
+    target_root?: string;
+    in_place?: boolean;
     mode: 'move' | 'copy';
     materialize_event_albums: boolean;
     junk_strategy: 'quarantine' | 'receipts';
     force_regenerate?: boolean;
+    scope_type?: 'all' | 'source' | 'album' | 'node';
+    scope_id?: string;
   }) =>
-    apiFetch<{ created: number; updated: number; skipped: number; target_root: string }>(
+    apiFetch<{ created: number; updated: number; skipped: number; skipped_locked?: number; target_root: string; in_place?: boolean }>(
       '/api/proposals/generate',
       { method: 'POST', body: JSON.stringify(payload) },
     ),
@@ -255,7 +483,40 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ mode, proposal_ids: proposalIds }),
     }),
-  listBatches: () => apiFetch<{ items: ExecutionBatchItem[] }>('/api/batches'),
+  quickOrganize: (payload: {
+    target_root?: string;
+    in_place?: boolean;
+    mode: 'move' | 'copy';
+    materialize_event_albums: boolean;
+    junk_strategy: 'quarantine' | 'receipts';
+    include_junk: boolean;
+    scope_type?: 'all' | 'source' | 'album' | 'node';
+    scope_id?: string;
+  }) =>
+    apiFetch<{
+      generated: { created: number; updated: number; skipped: number; skipped_locked?: number; target_root: string; in_place?: boolean };
+      approved_count: number;
+      batch: {
+        batch_id: string;
+        mode: string;
+        total: number;
+        success_count: number;
+        failed_count: number;
+        status: string;
+      };
+      target_root: string;
+      in_place?: boolean;
+      mode: string;
+    }>('/api/organize/quick-execute', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listBatches: (category = 'all') =>
+    apiFetch<ExecutionBatchesResponse>(
+      category && category !== 'all'
+        ? `/api/batches?category=${encodeURIComponent(category)}`
+        : '/api/batches',
+    ),
   rollbackBatch: (batchId: string) =>
     apiFetch<{ batch_id: string; reverted_count: number; errors: string[]; status: string }>(
       `/api/batches/${batchId}/rollback`,
@@ -264,6 +525,8 @@ export const api = {
 
   getDedupGroups: (maxHamming = 6) =>
     apiFetch<DedupGroupsResponse>(`/api/dedup/groups?max_hamming=${maxHamming}`),
+  getRecoverableDedupAssets: () =>
+    apiFetch<{ total: number; items: RecoverableAssetItem[] }>('/api/dedup/recoverable'),
   autoCleanDedup: (payload: {
     scope: 'exact_only' | 'exact_and_high_burst';
     delete_mode: 'trash' | 'permanent';
@@ -300,6 +563,17 @@ export const api = {
         junk_reason: junkReason,
       }),
     }),
+  trashJunkAssets: (assetIds: string[], deleteMode: 'trash' | 'permanent' = 'trash') =>
+    apiFetch<{
+      batch_id: string | null;
+      deleted_count: number;
+      reclaimed_bytes: number;
+      skipped: Array<{ id: string; reason: string }>;
+      delete_mode: string;
+    }>('/api/dedup/trash-junk', {
+      method: 'POST',
+      body: JSON.stringify({ asset_ids: assetIds, delete_mode: deleteMode }),
+    }),
 
   getRenamePresets: () =>
     apiFetch<{ presets: RenamePreset[]; variables: RenameVariable[] }>('/api/rename/presets'),
@@ -308,18 +582,35 @@ export const api = {
     asset_ids?: string[];
     node_id?: string;
     album_id?: string;
+    person_id?: string;
+    city?: string;
   }) =>
     apiFetch<{ total: number; changed_count: number; items: RenamePreviewItem[] }>(
       '/api/rename/preview',
       { method: 'POST', body: JSON.stringify(payload) },
     ),
-  executeRename: (items: Array<{ asset_id: string; new_name: string }>) =>
+  executeRename: (items: Array<{ asset_id: string; new_name: string }>, scopeLabel?: string) =>
     apiFetch<{ batch_id: string; success_count: number; failed_count: number; status: string }>(
       '/api/rename/execute',
-      { method: 'POST', body: JSON.stringify({ items }) },
+      { method: 'POST', body: JSON.stringify({ items, scope_label: scopeLabel }) },
     ),
 
   getOverview: () => apiFetch<SystemOverview>('/api/system/overview'),
+  getUserPreferences: () =>
+    apiFetch<{
+      preferences: UserPreferences;
+      locked_sources_count: number;
+      locked_assets_count: number;
+    }>('/api/system/preferences'),
+  saveUserPreferences: (prefs: Partial<UserPreferences>) =>
+    apiFetch<{
+      preferences: UserPreferences;
+      locked_sources_count: number;
+      locked_assets_count: number;
+    }>('/api/system/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(prefs),
+    }),
   getVersion: () =>
     apiFetch<{ app_name: string; version: string; platform: string; update_config: UpdateConfig }>(
       '/api/system/version',

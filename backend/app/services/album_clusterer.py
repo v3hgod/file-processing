@@ -1,4 +1,4 @@
-"""Spatiotemporal event album clustering service."""
+"""Spatiotemporal event album clustering service (Prefecture-city aware)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any
 
 from app.db.fts_sync import sync_asset_fts
-from app.plugins.photo.geo_offline import haversine_km
+from app.plugins.photo.geo_offline import haversine_km, normalize_place_labels
 
 
 def _parse_iso(ts: str | None) -> datetime | None:
@@ -28,18 +28,30 @@ def recluster_event_albums(
     max_distance_km: float | None = None,
     min_assets: int | None = None,
 ) -> dict[str, int]:
-    """Group normal photos into contiguous spatiotemporal event albums (`event_auto`)."""
+    """Group normal photos into cohesive spatiotemporal event albums (`event_auto`) without fragment spam."""
     cfg_row = conn.execute(
         "SELECT value_json FROM app_settings WHERE key = 'album_clustering'"
     ).fetchone()
     cfg = json.loads(cfg_row["value_json"]) if cfg_row else {}
-    gap_hours = float(max_gap_hours if max_gap_hours is not None else cfg.get("max_gap_hours", 18))
-    dist_km = float(
-        max_distance_km if max_distance_km is not None else cfg.get("max_distance_km", 35.0)
-    )
-    min_count = int(
-        min_assets if min_assets is not None else cfg.get("min_assets_per_event_album", 4)
-    )
+    pref_row = conn.execute(
+        "SELECT value_json FROM app_settings WHERE key = 'user_preferences'"
+    ).fetchone()
+    prefs = json.loads(pref_row["value_json"]) if pref_row else {}
+    custom_cluster = bool(prefs.get("cluster_custom_enabled"))
+
+    if max_gap_hours is not None:
+        base_gap = float(max_gap_hours)
+    elif custom_cluster and prefs.get("cluster_max_gap_hours") is not None:
+        base_gap = float(prefs["cluster_max_gap_hours"])
+    else:
+        base_gap = float(max(24.0, float(cfg.get("max_gap_hours", 24))))
+
+    if max_distance_km is not None:
+        dist_km = float(max_distance_km)
+    elif custom_cluster and prefs.get("cluster_max_distance_km") is not None:
+        dist_km = float(prefs["cluster_max_distance_km"])
+    else:
+        dist_km = float(max(45.0, float(cfg.get("max_distance_km", 45.0))))
 
     # Clear previously auto-generated unlocked event albums and resync affected assets later
     affected_rows = conn.execute(
@@ -52,18 +64,20 @@ def recluster_event_albums(
     ).fetchall()
     conn.execute("DELETE FROM albums WHERE album_type = 'event_auto' AND is_locked = 0")
 
-    # Fetch candidate normal photos not locked inside an existing locked event album
     rows = conn.execute(
         """
         SELECT
             a.id,
             COALESCE(a.captured_at, a.file_mtime) AS ts,
-            pd.latitude, pd.longitude, pd.province, pd.city
+            pd.latitude, pd.longitude, pd.country, pd.province, pd.city
         FROM assets a
         LEFT JOIN photo_details pd ON pd.asset_id = a.id
+        LEFT JOIN media_sources ms ON ms.id = a.source_id
         WHERE a.media_type = 'photo'
           AND a.is_missing = 0
           AND a.triage_status = 'normal'
+          AND COALESCE(a.is_locked, 0) = 0
+          AND COALESCE(ms.is_locked, 0) = 0
           AND a.id NOT IN (
               SELECT aa.asset_id FROM album_assets aa
               JOIN albums al ON al.id = aa.album_id
@@ -73,8 +87,36 @@ def recluster_event_albums(
         """
     ).fetchall()
 
+    # Adaptive min_assets: keep 4 for small libraries (<80), scale cleanly for large 1000+ libraries
+    if min_assets is not None:
+        min_count = int(min_assets)
+    elif custom_cluster and prefs.get("cluster_min_assets") is not None:
+        min_count = max(2, int(prefs["cluster_min_assets"]))
+    elif len(rows) <= 80:
+        min_count = int(cfg.get("min_assets_per_event_album", 4))
+    else:
+        min_count = max(10, min(28, len(rows) // 90))
+
+    # In large libraries, prune legacy generic or micro folder_inherited albums (< 6 photos) so recluster fixes 100+ spam
+    if len(rows) > 80:
+        conn.execute(
+            """
+            DELETE FROM albums
+            WHERE album_type = 'folder_inherited'
+              AND is_locked = 0
+              AND (
+                  LOWER(TRIM(title)) IN ('dcim', 'camera', 'images', 'pictures', 'photos', 'screenshots', '新建文件夹', '微信图片')
+                  OR (SELECT COUNT(*) FROM album_assets aa WHERE aa.album_id = albums.id) < 6
+              )
+            """
+        )
+
     clusters: list[list[sqlite3.Row]] = []
     current: list[sqlite3.Row] = []
+
+    def _norm_city(row: sqlite3.Row) -> str | None:
+        _, p, ct = normalize_place_labels(row["country"], row["province"], row["city"])
+        return ct or p
 
     for row in rows:
         if not current:
@@ -83,14 +125,20 @@ def recluster_event_albums(
         prev = current[-1]
         prev_dt = _parse_iso(prev["ts"])
         curr_dt = _parse_iso(row["ts"])
+        prev_city = _norm_city(prev)
+        curr_city = _norm_city(row)
+        same_city = bool(prev_city and curr_city and prev_city == curr_city)
+        effective_gap = 72.0 if (same_city and max_gap_hours is None) else base_gap
+
         split = False
         if prev_dt and curr_dt:
             diff_hours = abs((curr_dt - prev_dt).total_seconds()) / 3600.0
-            if diff_hours > gap_hours:
+            if diff_hours > effective_gap:
                 split = True
 
         if (
             not split
+            and not same_city
             and prev["latitude"] is not None
             and prev["longitude"] is not None
             and row["latitude"] is not None
@@ -132,7 +180,7 @@ def recluster_event_albums(
         end_ts = cluster[-1]["ts"]
         city_counts: dict[str, int] = {}
         for item in cluster:
-            place = item["city"] or item["province"]
+            place = _norm_city(item)
             if place:
                 city_counts[place] = city_counts.get(place, 0) + 1
 

@@ -51,16 +51,10 @@ export function UpdateModal({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
+        className="modal-dialog"
         onClick={(e) => e.stopPropagation()}
         style={{
-          background: '#fff',
-          borderRadius: 16,
-          padding: 22,
-          width: 520,
-          maxWidth: '94vw',
-          boxShadow: '0 24px 60px rgba(15,23,42,0.28)',
-          display: 'flex',
-          flexDirection: 'column',
+          width: 'min(540px, 94vw)',
           gap: 14,
         }}
       >

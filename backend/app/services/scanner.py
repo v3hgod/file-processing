@@ -217,11 +217,15 @@ class ScanManager:
 
         existing = conn.execute(
             """
-            SELECT id, file_size, file_mtime, preview_status, thumb_path
+            SELECT id, file_size, file_mtime, preview_status, thumb_path,
+                   COALESCE(is_locked, 0) AS is_locked
             FROM assets WHERE current_path = ?
             """,
             (path_str,),
         ).fetchone()
+        if existing is not None and (existing["is_locked"] or bool(source_row["is_locked"])):
+            # 锁定保护：只新增不删减、不调整已存在资产
+            return existing["id"], True
         if (
             existing is not None
             and existing["file_size"] == stat.st_size
@@ -398,12 +402,24 @@ class ScanManager:
         conn: sqlite3.Connection,
         folder_groups: dict[Path, list[str]],
     ) -> None:
-        """Create inherited folder albums when a scanned subfolder contains >= 2 photos."""
+        """Create inherited folder albums for meaningful non-generic source subfolders."""
+        row_cnt = conn.execute("SELECT COUNT(*) AS c FROM assets WHERE is_missing = 0").fetchone()
+        total_assets = int(row_cnt["c"]) if row_cnt else 0
+        min_items = 2 if total_assets <= 20 else 8
         for folder_path, asset_ids in folder_groups.items():
-            if len(asset_ids) < 2:
+            if len(asset_ids) < min_items:
                 continue
             title = folder_path.name.strip()
-            if not title or title.lower() in {"dcim", "camera", "images", "pictures", "新建文件夹"}:
+            if not title or title.lower() in {
+                "dcim",
+                "camera",
+                "images",
+                "pictures",
+                "photos",
+                "screenshots",
+                "新建文件夹",
+                "微信图片",
+            }:
                 continue
             existing = conn.execute(
                 "SELECT id FROM albums WHERE title = ? AND album_type = 'folder_inherited'",

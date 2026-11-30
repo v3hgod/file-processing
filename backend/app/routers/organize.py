@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.db.session import get_db_connection
 from app.services.organizer import (
+    enrich_execution_batches,
     execute_batch,
     generate_proposals,
     rollback_batch,
@@ -20,11 +21,14 @@ router = APIRouter(tags=["organize"])
 
 
 class GenerateProposalsRequest(BaseModel):
-    target_root: str = Field(..., min_length=1)
+    target_root: str = Field(default="")
+    in_place: bool = False
     mode: str = Field(default="move", pattern="^(move|copy)$")
     materialize_event_albums: bool = True
     junk_strategy: str = Field(default="quarantine", pattern="^(quarantine|receipts)$")
     force_regenerate: bool = False
+    scope_type: str = Field(default="all", pattern="^(all|source|album|node)$")
+    scope_id: str | None = None
 
 
 class UpdateProposalRequest(BaseModel):
@@ -48,6 +52,17 @@ class ExecuteBatchRequest(BaseModel):
     proposal_ids: list[str] | None = None
 
 
+class QuickOrganizeRequest(BaseModel):
+    target_root: str = Field(default="")
+    in_place: bool = False
+    mode: str = Field(default="move", pattern="^(move|copy)$")
+    materialize_event_albums: bool = True
+    junk_strategy: str = Field(default="quarantine", pattern="^(quarantine|receipts)$")
+    include_junk: bool = True
+    scope_type: str = Field(default="all", pattern="^(all|source|album|node)$")
+    scope_id: str | None = None
+
+
 @router.get("/api/organize/settings")
 def get_organize_settings(request: Request) -> dict[str, Any]:
     settings = request.app.state.settings
@@ -65,10 +80,13 @@ def api_generate_proposals(payload: GenerateProposalsRequest, request: Request) 
         return generate_proposals(
             conn,
             target_root=payload.target_root,
+            in_place=payload.in_place,
             mode=payload.mode,
             materialize_event_albums=payload.materialize_event_albums,
             junk_strategy=payload.junk_strategy,
             force_regenerate=payload.force_regenerate,
+            scope_type=payload.scope_type,
+            scope_id=payload.scope_id,
         )
 
 
@@ -217,30 +235,94 @@ def api_execute_batch(payload: ExecuteBatchRequest, request: Request) -> dict[st
         return execute_batch(conn, mode=payload.mode, proposal_ids=payload.proposal_ids)
 
 
+@router.post("/api/organize/quick-execute")
+def api_quick_organize(payload: QuickOrganizeRequest, request: Request) -> dict[str, Any]:
+    """One-click organize: generate proposals for chosen scope (respecting locks), approve, and execute batch."""
+    settings = request.app.state.settings
+    with get_db_connection(settings.db_path) as conn:
+        generated = generate_proposals(
+            conn,
+            target_root=payload.target_root,
+            in_place=payload.in_place,
+            mode=payload.mode,
+            materialize_event_albums=payload.materialize_event_albums,
+            junk_strategy=payload.junk_strategy,
+            force_regenerate=True,
+            scope_type=payload.scope_type,
+            scope_id=payload.scope_id,
+        )
+        if payload.include_junk:
+            cur = conn.execute(
+                """
+                UPDATE organization_proposals
+                SET status = 'approved', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                WHERE status IN ('pending', 'modified') AND action_type != 'skip'
+                """
+            )
+        else:
+            cur = conn.execute(
+                """
+                UPDATE organization_proposals
+                SET status = CASE WHEN action_type = 'quarantine' THEN 'rejected' ELSE 'approved' END,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                WHERE status IN ('pending', 'modified') AND action_type != 'skip'
+                """
+            )
+        approved_count = cur.rowcount
+        conn.commit()
+        effective_exec_mode = (
+            "move"
+            if (payload.in_place or not payload.target_root.strip() or payload.target_root.strip() == "__in_place__")
+            else payload.mode
+        )
+        batch_result = execute_batch(conn, mode=effective_exec_mode)
+        return {
+            "generated": generated,
+            "approved_count": approved_count,
+            "batch": batch_result,
+            "target_root": str(generated.get("target_root") or payload.target_root or "源文件目录就地整理"),
+            "in_place": bool(generated.get("in_place")),
+            "mode": effective_exec_mode,
+        }
+
+
 @router.get("/api/batches")
-def api_list_batches(request: Request) -> dict[str, Any]:
+def api_list_batches(
+    request: Request,
+    category: str | None = Query(default=None),
+) -> dict[str, Any]:
     settings = request.app.state.settings
     with get_db_connection(settings.db_path) as conn:
         rows = conn.execute(
-            "SELECT * FROM execution_batches ORDER BY created_at DESC LIMIT 50"
+            "SELECT * FROM execution_batches ORDER BY created_at DESC LIMIT 100"
         ).fetchall()
-    return {
-        "items": [
-            {
-                "id": r["id"],
-                "mode": r["mode"],
-                "target_root": r["target_root"],
-                "total_count": r["total_count"],
-                "success_count": r["success_count"],
-                "failed_count": r["failed_count"],
-                "status": r["status"],
-                "created_at": r["created_at"],
-                "completed_at": r["completed_at"],
-                "rolled_back_at": r["rolled_back_at"],
-            }
-            for r in rows
-        ]
+        enriched = enrich_execution_batches(conn, rows)
+
+    counts = {
+        "all": len(enriched),
+        "move": sum(1 for b in enriched if b["mode"] == "move"),
+        "copy": sum(1 for b in enriched if b["mode"] == "copy"),
+        "archive": sum(1 for b in enriched if b["mode"] in ("move", "copy")),
+        "rename": sum(1 for b in enriched if b["mode"] == "rename"),
+        "dedup": sum(1 for b in enriched if b["mode"] == "dedup"),
     }
+    summary = {
+        "total_batches": len(enriched),
+        "total_files": sum(int(b["total_count"] or 0) for b in enriched),
+        "total_success": sum(int(b["success_count"] or 0) for b in enriched),
+        "rollback_ready_count": sum(1 for b in enriched if b["can_rollback"]),
+        "rolled_back_count": sum(1 for b in enriched if b["status"] == "rolled_back"),
+    }
+
+    if category and category != "all":
+        if category == "archive":
+            items = [b for b in enriched if b["mode"] in ("move", "copy")]
+        else:
+            items = [b for b in enriched if b["mode"] == category]
+    else:
+        items = enriched
+
+    return {"items": items, "counts": counts, "summary": summary}
 
 
 @router.post("/api/batches/{batch_id}/rollback")

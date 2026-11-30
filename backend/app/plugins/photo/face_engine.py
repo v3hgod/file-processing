@@ -43,23 +43,32 @@ class FaceEngine:
             if self._app is not None:
                 return True
             try:
+                import ctypes
                 import onnxruntime as ort
                 from insightface.app import FaceAnalysis
 
                 self._models_dir.mkdir(parents=True, exist_ok=True)
                 avail = ort.get_available_providers()
+                cuda_usable = False
+                if "CUDAExecutionProvider" in avail:
+                    try:
+                        ctypes.WinDLL("cublasLt64_13.dll")
+                        cuda_usable = True
+                    except OSError:
+                        cuda_usable = False
                 providers = (
                     ["CUDAExecutionProvider", "CPUExecutionProvider"]
-                    if "CUDAExecutionProvider" in avail
+                    if cuda_usable
                     else ["CPUExecutionProvider"]
                 )
                 app = FaceAnalysis(
                     name="buffalo_l",
                     root=str(self._models_dir),
+                    allowed_modules=["detection", "recognition"],
                     providers=providers,
                 )
-                ctx_id = 0 if "CUDAExecutionProvider" in providers else -1
-                app.prepare(ctx_id=ctx_id, det_size=(640, 640))
+                ctx_id = 0 if cuda_usable else -1
+                app.prepare(ctx_id=ctx_id, det_thresh=0.40, det_size=(640, 640))
                 self._app = app
                 self._provider = providers[0]
                 self._last_error = None
@@ -84,12 +93,16 @@ class FaceEngine:
             rgb = np.asarray(img, dtype=np.uint8)
             bgr = rgb[:, :, ::-1].copy()
 
-        faces = self._app.get(bgr)
+        try:
+            faces = self._app.get(bgr)
+        except Exception as exc:
+            self._last_error = f"{type(exc).__name__}: {exc}"
+            logger.warning("Face detection skipped on %s: %s", image_path.name, exc)
+            return []
+
         results: list[FaceDetectionResult] = []
-        for f in faces:
+        for f in faces or []:
             score = float(getattr(f, "det_score", 0.0))
-            if score < 0.50:
-                continue
             bbox = f.bbox  # [x1, y1, x2, y2] in det_w x det_h coordinates
             x1 = max(0.0, min(1.0, float(bbox[0]) / max(1, det_w)))
             y1 = max(0.0, min(1.0, float(bbox[1]) / max(1, det_h)))
@@ -97,6 +110,11 @@ class FaceEngine:
             y2 = max(0.0, min(1.0, float(bbox[3]) / max(1, det_h)))
             w = max(0.0, x2 - x1)
             h = max(0.0, y2 - y1)
+            area = w * h
+            if area < 0.0018 and score < 0.72:
+                continue
+            if score < (0.40 if area >= 0.06 else 0.50):
+                continue
             emb = getattr(f, "normed_embedding", None)
             if emb is None:
                 raw_emb = getattr(f, "embedding", None)
@@ -154,6 +172,7 @@ def assign_face_to_person(
     face_id: str,
     embedding: list[float],
     similarity_threshold: float = 0.44,
+    exclude_person_ids: set[str] | None = None,
 ) -> tuple[str, str, float]:
     """Match a 512-d face embedding against existing clusters or create a new person."""
     vec = np.asarray(embedding, dtype=np.float32)
@@ -178,6 +197,8 @@ def assign_face_to_person(
     grouped: dict[str, tuple[str, list[np.ndarray]]] = {}
     for row in rows:
         pid = row["person_id"]
+        if exclude_person_ids and pid in exclude_person_ids:
+            continue
         emb = np.frombuffer(row["embedding_blob"], dtype=np.float32)
         if emb.shape != vec.shape:
             continue
@@ -211,3 +232,202 @@ def assign_face_to_person(
         (person_id, display_label, face_id),
     )
     return person_id, display_label, 1.0
+
+
+def _load_active_person_clusters(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """Load unmerged people clusters with normalized face embeddings and asset sets."""
+    p_rows = conn.execute(
+        """
+        SELECT p.id, p.name, p.display_label, p.cover_face_id, p.is_hidden
+        FROM people p
+        WHERE p.merged_into_id IS NULL
+        """
+    ).fetchall()
+    clusters: dict[str, dict[str, Any]] = {}
+    for r in p_rows:
+        clusters[r["id"]] = {
+            "id": r["id"],
+            "name": r["name"],
+            "display_label": r["display_label"],
+            "cover_face_id": r["cover_face_id"],
+            "is_hidden": int(r["is_hidden"] or 0),
+            "vecs": [],
+            "assets": set(),
+            "centroid": None,
+        }
+
+    f_rows = conn.execute(
+        """
+        SELECT person_id, asset_id, embedding_blob
+        FROM asset_faces
+        WHERE person_id IS NOT NULL
+        """
+    ).fetchall()
+    for fr in f_rows:
+        cl = clusters.get(fr["person_id"])
+        if cl is None or not fr["embedding_blob"]:
+            continue
+        v = np.frombuffer(fr["embedding_blob"], dtype=np.float32)
+        n = float(np.linalg.norm(v))
+        if n > 0:
+            cl["vecs"].append(v / n)
+        cl["assets"].add(fr["asset_id"])
+
+    active: dict[str, dict[str, Any]] = {}
+    for pid, cl in clusters.items():
+        if not cl["vecs"]:
+            continue
+        m = np.mean(np.stack(cl["vecs"], axis=0), axis=0)
+        n = float(np.linalg.norm(m))
+        if n > 0:
+            cl["centroid"] = m / n
+            active[pid] = cl
+    return active
+
+
+def recluster_people_faces(
+    conn: sqlite3.Connection,
+    *,
+    merge_threshold: float = 0.54,
+    collage_threshold: float = 0.67,
+) -> dict[str, Any]:
+    """Post-merge split face clusters (e.g. side angles / collages) safely using centroid similarity."""
+    from app.db.fts_sync import sync_asset_fts
+
+    clusters = _load_active_person_clusters(conn)
+    if len(clusters) < 2:
+        return {"merged_clusters": 0, "total_people": len(clusters), "merges": []}
+
+    merges_log: list[dict[str, Any]] = []
+    affected_assets: set[str] = set()
+
+    # Iterative agglomerative pass: pick highest-similarity valid pair and merge until converged
+    while True:
+        ids = list(clusters.keys())
+        if len(ids) < 2:
+            break
+        mat = np.stack([clusters[k]["centroid"] for k in ids], axis=0)
+        sim_mat = mat @ mat.T
+        best_sim = -1.0
+        best_pair: tuple[str, str] | None = None
+
+        for i in range(len(ids)):
+            for j in range(i + 1, len(ids)):
+                s = float(sim_mat[i, j])
+                if s < merge_threshold:
+                    continue
+                c1, c2 = clusters[ids[i]], clusters[ids[j]]
+                # Never auto-merge two distinct user-named individuals
+                if c1["name"] and c2["name"] and c1["name"] != c2["name"]:
+                    continue
+                co_occur = len(c1["assets"] & c2["assets"]) > 0
+                if co_occur and s < collage_threshold:
+                    continue
+                if s > best_sim:
+                    best_sim = s
+                    best_pair = (ids[i], ids[j])
+
+        if best_pair is None:
+            break
+
+        id_a, id_b = best_pair
+        ca, cb = clusters[id_a], clusters[id_b]
+        # Keep priority: named > visible > more faces
+        score_a = (1 if ca["name"] else 0, 1 if ca["is_hidden"] == 0 else 0, len(ca["vecs"]))
+        score_b = (1 if cb["name"] else 0, 1 if cb["is_hidden"] == 0 else 0, len(cb["vecs"]))
+        keep_id, drop_id = (id_a, id_b) if score_a >= score_b else (id_b, id_a)
+        keep_c, drop_c = clusters[keep_id], clusters[drop_id]
+
+        affected_assets.update(drop_c["assets"])
+        conn.execute("UPDATE asset_faces SET person_id = ? WHERE person_id = ?", (keep_id, drop_id))
+        conn.execute(
+            """
+            UPDATE people
+            SET merged_into_id = ?, is_hidden = 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE id = ?
+            """,
+            (keep_id, drop_id),
+        )
+        merges_log.append(
+            {
+                "from_label": drop_c["name"] or drop_c["display_label"],
+                "to_label": keep_c["name"] or keep_c["display_label"],
+                "similarity": round(best_sim, 4),
+                "moved_faces": len(drop_c["vecs"]),
+            }
+        )
+
+        # Merge in-memory state for chained clusters (e.g. #33 -> #27 -> #6 -> #9)
+        keep_c["vecs"].extend(drop_c["vecs"])
+        keep_c["assets"].update(drop_c["assets"])
+        m = np.mean(np.stack(keep_c["vecs"], axis=0), axis=0)
+        keep_c["centroid"] = m / max(1e-8, float(np.linalg.norm(m)))
+        del clusters[drop_id]
+
+    for aid in affected_assets:
+        sync_asset_fts(conn, aid)
+    conn.commit()
+    return {
+        "merged_clusters": len(merges_log),
+        "total_people": len(clusters),
+        "merges": merges_log[:20],
+    }
+
+
+def list_similar_person_pairs(
+    conn: sqlite3.Connection,
+    *,
+    min_sim: float = 0.48,
+    limit: int = 24,
+) -> list[dict[str, Any]]:
+    """Return borderline high-similarity person cluster pairs for quick manual review."""
+    import json
+
+    dismissed_row = conn.execute(
+        "SELECT value_json FROM app_settings WHERE key = 'dismissed_face_merges'"
+    ).fetchone()
+    dismissed: set[tuple[str, str]] = set()
+    if dismissed_row:
+        try:
+            for pair in json.loads(dismissed_row["value_json"]):
+                if len(pair) == 2:
+                    dismissed.add(tuple(sorted((str(pair[0]), str(pair[1])))))
+        except Exception:
+            pass
+
+    clusters = _load_active_person_clusters(conn)
+    ids = [k for k, c in clusters.items() if c["is_hidden"] == 0]
+    if len(ids) < 2:
+        return []
+
+    mat = np.stack([clusters[k]["centroid"] for k in ids], axis=0)
+    sim_mat = mat @ mat.T
+    candidates: list[dict[str, Any]] = []
+    for i in range(len(ids)):
+        for j in range(i + 1, len(ids)):
+            s = float(sim_mat[i, j])
+            if s < min_sim:
+                continue
+            p1, p2 = clusters[ids[i]], clusters[ids[j]]
+            if p1["name"] and p2["name"] and p1["name"] != p2["name"]:
+                continue
+            if tuple(sorted((p1["id"], p2["id"]))) in dismissed:
+                continue
+            if len(p1["vecs"]) < len(p2["vecs"]):
+                p1, p2 = p2, p1
+            candidates.append(
+                {
+                    "target_id": p1["id"],
+                    "target_label": p1["name"] or p1["display_label"],
+                    "target_cover_face_id": p1["cover_face_id"],
+                    "target_count": len(p1["vecs"]),
+                    "source_id": p2["id"],
+                    "source_label": p2["name"] or p2["display_label"],
+                    "source_cover_face_id": p2["cover_face_id"],
+                    "source_count": len(p2["vecs"]),
+                    "similarity": round(s, 4),
+                    "co_occur_count": len(p1["assets"] & p2["assets"]),
+                }
+            )
+    candidates.sort(key=lambda x: x["similarity"], reverse=True)
+    return candidates[:limit]

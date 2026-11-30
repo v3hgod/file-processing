@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Check, Copy, Heart, X } from 'lucide-react';
 import authorAvatar from '../assets/author-avatar.png';
-import wechatQr from '../assets/wechat-qr.png';
+import wechatQr from '../assets/wechat-qr.jpg';
 
 interface DonateModalProps {
   open: boolean;
@@ -29,16 +29,10 @@ export function DonateModal({ open, onClose }: DonateModalProps) {
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
+        className="modal-dialog"
         onClick={(e) => e.stopPropagation()}
         style={{
-          background: '#fff',
-          borderRadius: 16,
-          padding: 24,
-          width: 420,
-          maxWidth: '94vw',
-          boxShadow: '0 24px 60px rgba(15,23,42,0.28)',
-          display: 'flex',
-          flexDirection: 'column',
+          width: 'min(420px, 94vw)',
           alignItems: 'center',
           textAlign: 'center',
           gap: 14,
@@ -94,8 +88,8 @@ export function DonateModal({ open, onClose }: DonateModalProps) {
         >
           <img
             src={wechatQr}
-            alt="微信二维码"
-            style={{ width: 210, height: 210, borderRadius: 8, display: 'block' }}
+            alt="微信赞赏收款码（好运连连）"
+            style={{ width: 220, height: 'auto', maxHeight: 300, borderRadius: 10, display: 'block', objectFit: 'contain' }}
           />
         </div>
 

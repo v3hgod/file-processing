@@ -295,7 +295,12 @@ def auto_dedup_execute(
             continue
 
         row = conn.execute(
-            "SELECT id, file_name, current_path, file_size, sha256, thumb_path, primary_node_id FROM assets WHERE id = ?",
+            """
+            SELECT a.id, a.file_name, a.current_path, a.file_size, a.sha256, a.thumb_path, a.primary_node_id,
+                   COALESCE(a.is_locked, 0) AS a_lock, COALESCE(ms.is_locked, 0) AS s_lock
+            FROM assets a LEFT JOIN media_sources ms ON ms.id = a.source_id
+            WHERE a.id = ?
+            """,
             (del_id,),
         ).fetchone()
         keep_row = conn.execute(
@@ -305,6 +310,9 @@ def auto_dedup_execute(
 
         if row is None or keep_row is None or not Path(keep_row["current_path"]).exists():
             skipped.append({"id": del_id, "reason": "保留主图不存在于磁盘，安全跳过"})
+            continue
+        if row["a_lock"] or row["s_lock"]:
+            skipped.append({"id": del_id, "reason": f"{row['file_name']} 或所属图库已锁定，安全跳过"})
             continue
 
         fpath = Path(row["current_path"])
@@ -402,15 +410,25 @@ def apply_triage_action(
     """Update triage status (`normal | junk_confirmed | ignored`) for review/dedup cleanup."""
     updated = 0
     for aid in asset_ids:
+        lock_row = conn.execute(
+            """
+            SELECT COALESCE(a.is_locked, 0) AS a_lock, COALESCE(ms.is_locked, 0) AS s_lock
+            FROM assets a LEFT JOIN media_sources ms ON ms.id = a.source_id
+            WHERE a.id = ?
+            """,
+            (aid,),
+        ).fetchone()
+        if lock_row and (lock_row["a_lock"] or lock_row["s_lock"]):
+            continue
         cur = conn.execute(
             """
             UPDATE assets
             SET triage_status = ?,
-                junk_reason = COALESCE(?, junk_reason),
+                junk_reason = CASE WHEN ? = 'normal' THEN NULL ELSE COALESCE(?, junk_reason) END,
                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
             WHERE id = ?
             """,
-            (triage_status, junk_reason, aid),
+            (triage_status, triage_status, junk_reason, aid),
         )
         if cur.rowcount:
             updated += 1
@@ -424,3 +442,137 @@ def get_dedup_settings(conn: sqlite3.Connection) -> dict[str, Any]:
     if not row:
         return {"auto_dedup_after_scan": False, "auto_scope": "exact_only", "delete_mode": "trash"}
     return json.loads(row["value_json"])
+
+
+def trash_junk_assets(
+    conn: sqlite3.Connection,
+    asset_ids: list[str],
+    *,
+    delete_mode: str = "trash",
+) -> dict[str, Any]:
+    """Safely move standalone suspected/confirmed junk photos to Recycle Bin (or unlink)."""
+    if delete_mode not in ("trash", "permanent"):
+        raise ValueError("delete_mode 必须为 'trash' 或 'permanent'")
+
+    unique_ids = list(dict.fromkeys(aid for aid in asset_ids if aid))
+    if not unique_ids:
+        return {"batch_id": None, "deleted_count": 0, "reclaimed_bytes": 0, "skipped": [], "delete_mode": delete_mode}
+
+    batch_id = uuid.uuid4().hex[:16]
+    action_name = "dedup_trash" if delete_mode == "trash" else "dedup_delete"
+    conn.execute(
+        """
+        INSERT INTO execution_batches (id, mode, target_root, total_count, status)
+        VALUES (?, 'dedup', ?, ?, 'running')
+        """,
+        (batch_id, "杂图回收站清理" if delete_mode == "trash" else "杂图永久清理", len(unique_ids)),
+    )
+    conn.commit()
+
+    deleted_count = 0
+    failed_count = 0
+    reclaimed_bytes = 0
+    skipped: list[dict[str, str]] = []
+
+    for aid in unique_ids:
+        row = conn.execute(
+            """
+            SELECT a.id, a.file_name, a.current_path, a.file_size, a.thumb_path, a.primary_node_id,
+                   COALESCE(a.is_locked, 0) AS a_lock, COALESCE(ms.is_locked, 0) AS s_lock
+            FROM assets a LEFT JOIN media_sources ms ON ms.id = a.source_id
+            WHERE a.id = ?
+            """,
+            (aid,),
+        ).fetchone()
+        if row is None:
+            skipped.append({"id": aid, "reason": "资产记录不存在"})
+            continue
+        if row["a_lock"] or row["s_lock"]:
+            skipped.append({"id": aid, "reason": f"{row['file_name']} 或所属图库已锁定保护"})
+            continue
+
+        fpath = Path(row["current_path"])
+        try:
+            if fpath.exists():
+                if delete_mode == "trash":
+                    send2trash(str(fpath))
+                else:
+                    fpath.unlink()
+
+            if row["thumb_path"]:
+                Path(row["thumb_path"]).unlink(missing_ok=True)
+
+            conn.execute("UPDATE taxonomy_nodes SET cover_asset_id = NULL WHERE cover_asset_id = ?", (aid,))
+            conn.execute("UPDATE albums SET cover_asset_id = NULL WHERE cover_asset_id = ?", (aid,))
+            conn.execute(
+                """
+                INSERT INTO execution_items (
+                    id, batch_id, asset_id, action, src_path, dst_path,
+                    src_node_id, dst_node_id, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'success')
+                """,
+                (
+                    uuid.uuid4().hex,
+                    batch_id,
+                    None,
+                    action_name,
+                    str(fpath),
+                    "系统回收站" if delete_mode == "trash" else "已彻底删除",
+                    row["primary_node_id"],
+                    row["primary_node_id"],
+                ),
+            )
+            conn.execute("DELETE FROM assets_fts WHERE asset_id = ?", (aid,))
+            conn.execute("DELETE FROM assets WHERE id = ?", (aid,))
+            deleted_count += 1
+            reclaimed_bytes += int(row["file_size"] or 0)
+        except Exception as exc:
+            failed_count += 1
+            skipped.append({"id": aid, "reason": f"{row['file_name']}: {exc}"})
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    final_status = "completed" if failed_count == 0 else "partial_failed"
+    conn.execute(
+        """
+        UPDATE execution_batches
+        SET success_count = ?, failed_count = ?, status = ?, completed_at = ?
+        WHERE id = ?
+        """,
+        (deleted_count, failed_count, final_status, now_iso, batch_id),
+    )
+    conn.commit()
+    event_bus.publish_sync(
+        "taxonomy.updated",
+        {"reason": "junk_trashed", "deleted_count": deleted_count, "reclaimed_bytes": reclaimed_bytes},
+    )
+    return {
+        "batch_id": batch_id,
+        "deleted_count": deleted_count,
+        "reclaimed_bytes": reclaimed_bytes,
+        "skipped": skipped,
+        "delete_mode": delete_mode,
+    }
+
+
+def list_recoverable_assets(conn: sqlite3.Connection, *, limit: int = 300) -> dict[str, Any]:
+    """List photos currently excluded/flagged (`ignored`, `junk_confirmed`, `junk_suspected`) for recovery."""
+    rows = conn.execute(
+        """
+        SELECT a.id, a.file_name, a.current_path, a.file_size, a.width, a.height,
+               a.triage_status, a.junk_reason, a.captured_at
+        FROM assets a
+        WHERE a.is_missing = 0
+          AND a.triage_status IN ('junk_confirmed', 'ignored', 'junk_suspected')
+        ORDER BY CASE a.triage_status
+            WHEN 'junk_confirmed' THEN 0
+            WHEN 'ignored' THEN 1
+            ELSE 2
+        END, a.updated_at DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return {
+        "total": len(rows),
+        "items": [dict(r) for r in rows],
+    }

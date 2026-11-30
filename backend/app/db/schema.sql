@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS media_sources (
     label TEXT NOT NULL,
     enabled_media_types TEXT NOT NULL DEFAULT '["photo"]', -- JSON array: ["photo", "audio", "document", "video"]
     watch_enabled INTEGER NOT NULL DEFAULT 0,               -- 1 = active Watchdog incremental monitor
+    is_locked INTEGER NOT NULL DEFAULT 0,                   -- 1 = locked library, protected from global mutations
     ignore_patterns_json TEXT NOT NULL DEFAULT '[]',        -- JSON array of glob/regex exclusions
     last_scanned_at TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
@@ -84,6 +85,7 @@ CREATE TABLE IF NOT EXISTS assets (
     classification_reason TEXT,
     metadata_json TEXT NOT NULL DEFAULT '{}',               -- Raw/extensible metadata payload
     is_missing INTEGER NOT NULL DEFAULT 0,                  -- 1 if source file vanished outside app
+    is_locked INTEGER NOT NULL DEFAULT 0,                   -- 1 = locked asset, protected from global mutations
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
@@ -182,6 +184,7 @@ CREATE TABLE IF NOT EXISTS people (
     name TEXT,                                              -- User-assigned name (e.g. "妈妈"), nullable until named
     display_label TEXT NOT NULL,                            -- Fallback label (e.g. "未命名人物 #1")
     cover_face_id TEXT,                                     -- Nullable preview face crop id (no circular FK)
+    cover_asset_id TEXT,                                    -- Optional manual asset cover fallback
     is_hidden INTEGER NOT NULL DEFAULT 0,                   -- Hide passersby / low-interest clusters
     merged_into_id TEXT REFERENCES people(id) ON DELETE SET NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
@@ -226,6 +229,7 @@ CREATE TABLE IF NOT EXISTS albums (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     album_type TEXT NOT NULL CHECK (album_type IN ('event_auto', 'folder_inherited', 'virtual_curated')),
+    theme_category TEXT NOT NULL DEFAULT '事件主题',
     physical_folder_name TEXT,                              -- Non-null when materialized as leaf album folder on disk
     primary_node_id TEXT REFERENCES taxonomy_nodes(id) ON DELETE SET NULL,
     cover_asset_id TEXT,                                    -- Nullable cover image id (no circular FK)
@@ -234,6 +238,27 @@ CREATE TABLE IF NOT EXISTS albums (
     location_summary TEXT,
     description TEXT,
     is_locked INTEGER NOT NULL DEFAULT 0,                   -- 1 = user edited, prevent auto re-clustering overwrite
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS album_themes (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    icon TEXT NOT NULL DEFAULT '📁',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    is_system INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS tag_definitions (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    category TEXT NOT NULL DEFAULT '自定义',
+    emoji TEXT NOT NULL DEFAULT '🏷️',
+    color TEXT NOT NULL DEFAULT '#0071e3',
+    is_system INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );

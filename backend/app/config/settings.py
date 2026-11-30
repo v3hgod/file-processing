@@ -44,6 +44,10 @@ class Settings(BaseSettings):
         return self.data_dir / "cache" / "thumbs"
 
     @property
+    def previews_dir(self) -> Path:
+        return self.data_dir / "cache" / "previews"
+
+    @property
     def faces_dir(self) -> Path:
         return self.data_dir / "cache" / "faces"
 
@@ -64,6 +68,7 @@ class Settings(BaseSettings):
             self.data_dir,
             self.db_path.parent,
             self.thumbs_dir,
+            self.previews_dir,
             self.faces_dir,
             self.models_dir,
             self.logs_dir,

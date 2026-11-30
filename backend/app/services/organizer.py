@@ -74,16 +74,24 @@ def _build_target_path(
 def generate_proposals(
     conn: sqlite3.Connection,
     *,
-    target_root: str,
+    target_root: str = "",
+    in_place: bool = False,
     mode: str = "move",
     materialize_event_albums: bool = True,
     junk_strategy: str = "quarantine",
     force_regenerate: bool = False,
+    scope_type: str = "all",
+    scope_id: str | None = None,
 ) -> dict[str, Any]:
-    """Populate `organization_proposals` without modifying any file on disk (Dry-run)."""
-    root_path = Path(target_root).expanduser().resolve()
+    """Populate `organization_proposals` without modifying any file on disk (Dry-run), respecting locks, in-place mode, and scope."""
+    clean_root = (target_root or "").strip()
+    use_in_place = in_place or clean_root in ("", "__in_place__", "源文件目录就地整理")
+    root_path = None if use_in_place else Path(clean_root).expanduser().resolve()
+    display_root = "源文件目录就地整理" if use_in_place else str(root_path)
     if mode not in ("move", "copy"):
         raise ValueError("mode must be 'move' or 'copy'")
+    # In-place source organization natively moves files inside their own source directory
+    effective_mode = "move" if use_in_place else mode
 
     conn.execute(
         """
@@ -96,8 +104,9 @@ def generate_proposals(
         (
             json.dumps(
                 {
-                    "mode": mode,
-                    "target_root": str(root_path),
+                    "mode": effective_mode,
+                    "target_root": "" if use_in_place else str(root_path),
+                    "in_place": use_in_place,
                     "materialize_event_albums": materialize_event_albums,
                     "junk_strategy": junk_strategy,
                 },
@@ -114,6 +123,20 @@ def generate_proposals(
         for r in conn.execute("SELECT * FROM organization_proposals").fetchall()
     }
 
+    # Optional dedicated album theme folder override when organizing a single specific album
+    scoped_album_info: tuple[str, str] | None = None
+    if scope_type == "album" and scope_id:
+        conn.execute(
+            "DELETE FROM organization_proposals WHERE asset_id NOT IN (SELECT asset_id FROM album_assets WHERE album_id = ?)",
+            (scope_id,),
+        )
+        al_row = conn.execute(
+            "SELECT title, COALESCE(theme_category, '事件主题') AS theme_cat FROM albums WHERE id = ?",
+            (scope_id,),
+        ).fetchone()
+        if al_row:
+            scoped_album_info = (al_row["theme_cat"], al_row["title"])
+
     # Map each asset to at most one primary event/inherited album when materializing folders
     album_map: dict[str, tuple[str, str]] = {}
     if materialize_event_albums:
@@ -122,29 +145,67 @@ def generate_proposals(
             SELECT aa.asset_id, al.id AS album_id, al.title
             FROM album_assets aa
             JOIN albums al ON al.id = aa.album_id
-            WHERE al.album_type IN ('event_auto', 'folder_inherited')
-            ORDER BY CASE al.album_type WHEN 'event_auto' THEN 0 ELSE 1 END, al.created_at DESC
+            WHERE al.album_type IN ('event_auto', 'folder_inherited', 'virtual_curated')
+            ORDER BY CASE al.album_type WHEN 'virtual_curated' THEN 0 WHEN 'event_auto' THEN 1 ELSE 2 END, al.created_at DESC
             """
         ).fetchall():
             if row["asset_id"] not in album_map:
                 album_map[row["asset_id"]] = (row["album_id"], row["title"])
 
+    extra_joins = "LEFT JOIN media_sources ms ON ms.id = a.source_id"
+    extra_where = ["a.is_missing = 0"]
+    scope_params: list[Any] = []
+    if scope_type == "source" and scope_id:
+        conn.execute(
+            "DELETE FROM organization_proposals WHERE asset_id IN (SELECT id FROM assets WHERE source_id != ? OR source_id IS NULL)",
+            (scope_id,),
+        )
+        extra_where.append("a.source_id = ?")
+        scope_params.append(scope_id)
+    elif scope_type == "album" and scope_id:
+        extra_joins += " JOIN album_assets sa ON sa.asset_id = a.id"
+        extra_where.append("sa.album_id = ?")
+        scope_params.append(scope_id)
+    elif scope_type == "node" and scope_id:
+        from app.services.taxonomy_service import get_descendant_ids
+
+        desc = get_descendant_ids(conn, scope_id)
+        ph_n = ",".join("?" for _ in desc)
+        conn.execute(
+            f"DELETE FROM organization_proposals WHERE asset_id IN (SELECT id FROM assets WHERE primary_node_id NOT IN ({ph_n}) OR primary_node_id IS NULL)",
+            desc,
+        )
+        extra_where.append(f"a.primary_node_id IN ({ph_n})")
+        scope_params.extend(desc)
+
     assets = conn.execute(
-        """
-        SELECT id, file_name, current_path, triage_status, junk_reason,
-               primary_node_id, primary_confidence, classification_reason
-        FROM assets
-        WHERE is_missing = 0
-        ORDER BY COALESCE(captured_at, file_mtime) DESC
-        """
+        f"""
+        SELECT a.id, a.file_name, a.current_path, a.triage_status, a.junk_reason,
+               a.primary_node_id, a.primary_confidence, a.classification_reason,
+               COALESCE(a.is_locked, 0) AS a_lock,
+               COALESCE(ms.is_locked, 0) AS s_lock,
+               ms.path AS source_root
+        FROM assets a
+        {extra_joins}
+        WHERE {' AND '.join(extra_where)}
+        ORDER BY COALESCE(a.captured_at, a.file_mtime) DESC
+        """,
+        scope_params,
     ).fetchall()
 
     created = 0
     updated = 0
     skipped = 0
+    skipped_locked = 0
 
     for asset in assets:
         aid = asset["id"]
+        # Global organize (scope='all') strictly skips locked assets and locked source libraries
+        if (asset["a_lock"] or asset["s_lock"]) and scope_type == "all":
+            skipped += 1
+            skipped_locked += 1
+            continue
+
         prev = existing_props.get(aid)
         if prev is not None and not force_regenerate and prev["status"] in ("modified", "executed"):
             continue
@@ -157,16 +218,32 @@ def generate_proposals(
             continue
 
         album_info = album_map.get(aid) if triage == "normal" else None
-        proposed_album_id = album_info[0] if album_info else None
+        proposed_album_id = scope_id if scope_type == "album" else (album_info[0] if album_info else None)
         album_title = album_info[1] if album_info else None
+
+        effective_root = (
+            Path(asset["source_root"]).resolve()
+            if (use_in_place and asset["source_root"])
+            else (
+                Path(asset["current_path"]).resolve().parent
+                if use_in_place
+                else root_path
+            )
+        )
+        assert effective_root is not None
 
         if triage == "ignored":
             target_path = Path(asset["current_path"])
             action_type = "skip"
+        elif scoped_album_info is not None and (triage == "normal" or junk_strategy != "quarantine"):
+            theme_seg = sanitize_folder_name(scoped_album_info[0])
+            album_seg = sanitize_folder_name(scoped_album_info[1])
+            target_path = effective_root / theme_seg / album_seg / asset["file_name"]
+            action_type = "skip" if Path(asset["current_path"]).resolve() == target_path.resolve() else effective_mode
         else:
             target_path, resolved_action = _build_target_path(
                 conn,
-                target_root=root_path,
+                target_root=effective_root,
                 file_name=asset["file_name"],
                 node_id=node_id,
                 album_title=album_title,
@@ -179,7 +256,7 @@ def generate_proposals(
             elif resolved_action == "quarantine":
                 action_type = "quarantine"
             else:
-                action_type = mode
+                action_type = effective_mode
 
         if action_type == "skip":
             skipped += 1
@@ -226,7 +303,14 @@ def generate_proposals(
             updated += 1
 
     conn.commit()
-    return {"created": created, "updated": updated, "skipped": skipped, "target_root": str(root_path)}
+    return {
+        "created": created,
+        "updated": updated,
+        "skipped": skipped,
+        "skipped_locked": skipped_locked,
+        "target_root": display_root,
+        "in_place": use_in_place,
+    }
 
 
 def update_proposal(
@@ -240,9 +324,10 @@ def update_proposal(
     """Modify target node, action, or approval state of a single proposal."""
     prop = conn.execute(
         """
-        SELECT op.*, a.file_name, a.triage_status, a.junk_reason
+        SELECT op.*, a.file_name, a.triage_status, a.junk_reason, ms.path AS source_root
         FROM organization_proposals op
         JOIN assets a ON a.id = op.asset_id
+        LEFT JOIN media_sources ms ON ms.id = a.source_id
         WHERE op.id = ?
         """,
         (proposal_id,),
@@ -254,7 +339,11 @@ def update_proposal(
         "SELECT value_json FROM app_settings WHERE key = 'execution_mode'"
     ).fetchone()
     cfg = json.loads(cfg_row["value_json"]) if cfg_row else {}
-    target_root_str = cfg.get("target_root") or str(Path(prop["proposed_target_path"]).parent)
+    target_root_str = (
+        (prop["source_root"] or str(Path(prop["proposed_target_path"]).parent))
+        if cfg.get("in_place")
+        else (cfg.get("target_root") or prop["source_root"] or str(Path(prop["proposed_target_path"]).parent))
+    )
     junk_strategy = cfg.get("junk_strategy", "quarantine")
 
     new_node_id = proposed_node_id or prop["proposed_node_id"]
@@ -346,7 +435,7 @@ def execute_batch(
         ).fetchall()
 
     if not target_root and rows:
-        target_root = str(Path(rows[0]["proposed_target_path"]).parent)
+        target_root = "源文件目录就地整理" if cfg.get("in_place") else str(Path(rows[0]["proposed_target_path"]).parent)
 
     batch_id = uuid.uuid4().hex[:16]
     conn.execute(
@@ -579,7 +668,8 @@ def rollback_batch(conn: sqlite3.Connection, batch_id: str) -> dict[str, Any]:
         (batch_id,),
     ).fetchall()
 
-    target_root = Path(batch["target_root"]) if batch["target_root"] else None
+    raw_tr = str(batch["target_root"] or "")
+    target_root = Path(raw_tr) if (raw_tr and raw_tr != "源文件目录就地整理" and Path(raw_tr).exists()) else None
     reverted = 0
     errors: list[str] = []
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -594,7 +684,15 @@ def rollback_batch(conn: sqlite3.Connection, batch_id: str) -> dict[str, Any]:
                     restore_target, _ = resolve_non_colliding_path(src)
                     shutil.move(str(dst), str(restore_target))
                     if batch["mode"] == "move":
-                        _prune_empty_dirs(dst.parent, target_root)
+                        stop_at = target_root
+                        if stop_at is None and item["asset_id"]:
+                            sr = conn.execute(
+                                "SELECT ms.path FROM assets a LEFT JOIN media_sources ms ON ms.id = a.source_id WHERE a.id = ?",
+                                (item["asset_id"],),
+                            ).fetchone()
+                            if sr and sr["path"]:
+                                stop_at = Path(sr["path"])
+                        _prune_empty_dirs(dst.parent, stop_at)
                     if item["asset_id"]:
                         conn.execute(
                             """
@@ -652,3 +750,95 @@ def rollback_batch(conn: sqlite3.Connection, batch_id: str) -> dict[str, Any]:
     event_bus.publish_sync("taxonomy.updated", {"reason": "batch_rolled_back", "batch_id": batch_id})
 
     return {"batch_id": batch_id, "reverted_count": reverted, "errors": errors, "status": "rolled_back"}
+
+
+_BATCH_CATEGORY_META: dict[str, dict[str, str]] = {
+    "move": {
+        "batch_category": "move_archive",
+        "category_key": "move",
+        "category_label": "移动归档",
+        "type_description": "跨目录安全移动归档（支持整批一键无损还原回原位置）",
+    },
+    "copy": {
+        "batch_category": "copy_archive",
+        "category_key": "copy",
+        "category_label": "复制归档",
+        "type_description": "保留原图安全复制归档（一键撤销将自动清理目标副本）",
+    },
+    "rename": {
+        "batch_category": "rename",
+        "category_key": "rename",
+        "category_label": "规则重命名",
+        "type_description": "按拍摄日期/地点/人物/小类规则原地重命名（支持一键恢复原名）",
+    },
+    "dedup": {
+        "batch_category": "dedup",
+        "category_key": "dedup",
+        "category_label": "去重清理",
+        "type_description": "完全重复与相似连拍清理（已保留最清晰主图，误删可从回收站找回）",
+    },
+}
+
+
+def enrich_execution_batches(
+    conn: sqlite3.Connection,
+    rows: list[sqlite3.Row],
+) -> list[dict[str, Any]]:
+    """Attach structured category labels, rollback eligibility, and sample file diffs to batch rows."""
+    enriched: list[dict[str, Any]] = []
+    for r in rows:
+        mode = str(r["mode"] or "move")
+        meta = _BATCH_CATEGORY_META.get(
+            mode,
+            {
+                "batch_category": mode,
+                "category_key": mode,
+                "category_label": mode,
+                "type_description": "文件批处理记录",
+            },
+        )
+        samples_rows = conn.execute(
+            """
+            SELECT src_path, dst_path, action, status
+            FROM execution_items
+            WHERE batch_id = ?
+            ORDER BY rowid ASC
+            LIMIT 3
+            """,
+            (r["id"],),
+        ).fetchall()
+        sample_items = [
+            {
+                "src_name": Path(sr["src_path"]).name if sr["src_path"] else "",
+                "dst_name": Path(sr["dst_path"]).name if sr["dst_path"] else "",
+                "action": sr["action"],
+                "status": sr["status"],
+            }
+            for sr in samples_rows
+        ]
+        can_rollback = bool(
+            r["status"] == "completed"
+            and mode != "dedup"
+            and int(r["success_count"] or 0) > 0
+        )
+        enriched.append(
+            {
+                "id": r["id"],
+                "mode": mode,
+                "batch_category": meta["batch_category"],
+                "category_key": meta["category_key"],
+                "category_label": meta["category_label"],
+                "type_description": meta["type_description"],
+                "can_rollback": can_rollback,
+                "target_root": r["target_root"],
+                "total_count": r["total_count"],
+                "success_count": r["success_count"],
+                "failed_count": r["failed_count"],
+                "status": r["status"],
+                "created_at": r["created_at"],
+                "completed_at": r["completed_at"],
+                "rolled_back_at": r["rolled_back_at"],
+                "sample_items": sample_items,
+            }
+        )
+    return enriched

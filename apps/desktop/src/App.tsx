@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, initApiConnection, subscribeEvents } from './api/client';
+import { AiConfigModal } from './components/AiConfigModal';
 import { DonateModal } from './components/DonateModal';
+import { EMPTY_GALLERY_FILTER } from './components/GalleryFilterBar';
+import { HelpTriageModal } from './components/HelpTriageModal';
+import { OneClickOrganizeModal } from './components/OneClickOrganizeModal';
 import { PhotoModal } from './components/PhotoModal';
 import { RenameModal } from './components/RenameModal';
 import { SearchBar } from './components/SearchBar';
@@ -10,24 +14,31 @@ import type {
   ActiveView,
   AiStatus,
   AlbumItem,
+  AlbumThemeItem,
   AssetItem,
+  GalleryFacets,
+  GalleryFilterState,
   MediaSource,
   PersonItem,
   PlaceStat,
   ScanStatus,
   SystemOverview,
+  TagDefinition,
   TaxonomyNode,
   TimelineGroup,
   UpdateCheckResult,
   UpdateDownloadState,
-  VlmConfig,
+  UserPreferences,
 } from './types/api';
 import { AlbumsView } from './views/AlbumsView';
+import { AllLibraryView } from './views/AllLibraryView';
 import { DedupView } from './views/DedupView';
 import { HomeView } from './views/HomeView';
 import { MindMapView } from './views/MindMapView';
 import { OrganizeView } from './views/OrganizeView';
 import { PeopleView, PlacesView } from './views/PeoplePlacesViews';
+import { SettingsView } from './views/SettingsView';
+import { TagsView } from './views/TagsView';
 import { TimelineView } from './views/TimelineView';
 
 interface RenameModalState {
@@ -35,7 +46,100 @@ interface RenameModalState {
   assetIds?: string[];
   nodeId?: string | null;
   albumId?: string | null;
+  personId?: string | null;
+  city?: string | null;
   scopeLabel: string;
+}
+
+const DEFAULT_PREFERENCES: UserPreferences = {
+  theme_mode: 'light',
+  accent_color: '#0066ff',
+  density: 'standard',
+  grid_thumb_size: 164,
+  show_card_badges: true,
+  show_donate_card: true,
+  default_organize_mode: 'copy',
+  default_target_root: '',
+  default_junk_strategy: 'quarantine',
+  materialize_event_albums: true,
+  default_rename_template: '{YYYYMMDD}_{地点}_{小类}_{序号}',
+  custom_rename_presets: [],
+  cluster_custom_enabled: false,
+  cluster_max_gap_hours: 24,
+  cluster_max_distance_km: 45,
+  cluster_min_assets: 4,
+  confirm_batch_threshold: 50,
+  offline_privacy_lock: true,
+};
+
+const ACCENT_TOKEN_MAP: Record<
+  string,
+  { accent: string; hover: string; soft: string; border: string; shadow: string }
+> = {
+  '#0066ff': {
+    accent: '#0066ff',
+    hover: '#0050cb',
+    soft: '#eef4ff',
+    border: 'rgba(0, 102, 255, 0.24)',
+    shadow: '0 6px 16px -4px rgba(0, 102, 255, 0.32)',
+  },
+  '#0071e3': {
+    accent: '#0071e3',
+    hover: '#0058b3',
+    soft: '#eff6ff',
+    border: 'rgba(0, 113, 227, 0.24)',
+    shadow: '0 6px 16px -4px rgba(0, 113, 227, 0.32)',
+  },
+  '#059669': {
+    accent: '#059669',
+    hover: '#047857',
+    soft: '#ecfdf5',
+    border: 'rgba(5, 150, 105, 0.24)',
+    shadow: '0 6px 16px -4px rgba(5, 150, 105, 0.32)',
+  },
+  '#7c3aed': {
+    accent: '#7c3aed',
+    hover: '#6d28d9',
+    soft: '#f5f3ff',
+    border: 'rgba(124, 58, 237, 0.24)',
+    shadow: '0 6px 16px -4px rgba(124, 58, 237, 0.32)',
+  },
+  '#d97706': {
+    accent: '#d97706',
+    hover: '#b45309',
+    soft: '#fffbeb',
+    border: 'rgba(217, 119, 6, 0.24)',
+    shadow: '0 6px 16px -4px rgba(217, 119, 6, 0.32)',
+  },
+};
+
+function applyPreferencesToDom(prefs: UserPreferences) {
+  const root = document.documentElement;
+  const key = (prefs.accent_color || '#0066ff').toLowerCase();
+  const tok = ACCENT_TOKEN_MAP[key] || {
+    accent: prefs.accent_color || '#0066ff',
+    hover: prefs.accent_color || '#0050cb',
+    soft: '#eef4ff',
+    border: 'rgba(0, 102, 255, 0.24)',
+    shadow: '0 6px 16px -4px rgba(0, 102, 255, 0.28)',
+  };
+  root.style.setProperty('--accent', tok.accent);
+  root.style.setProperty('--accent-hover', tok.hover);
+  root.style.setProperty('--accent-soft', tok.soft);
+  root.style.setProperty('--accent-border', tok.border);
+  root.style.setProperty('--shadow-accent', tok.shadow);
+  root.style.setProperty('--grid-min', `${prefs.grid_thumb_size || 164}px`);
+  root.dataset.showBadges = prefs.show_card_badges ? 'true' : 'false';
+  if (prefs.density === 'compact') {
+    root.style.setProperty('--grid-gap', '8px');
+    root.style.setProperty('--view-pad', '14px 16px 18px');
+  } else if (prefs.density === 'relaxed') {
+    root.style.setProperty('--grid-gap', '16px');
+    root.style.setProperty('--view-pad', '24px 28px 28px');
+  } else {
+    root.style.setProperty('--grid-gap', '12px');
+    root.style.setProperty('--view-pad', '20px 24px 24px');
+  }
 }
 
 export function App() {
@@ -70,6 +174,9 @@ export function App() {
   const [pendingProposalsCount, setPendingProposalsCount] = useState(0);
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [dedupRefreshTrigger, setDedupRefreshTrigger] = useState(0);
+  const [galleryFacets, setGalleryFacets] = useState<GalleryFacets | null>(null);
+  const [timelineFilter, setTimelineFilter] = useState<GalleryFilterState>(EMPTY_GALLERY_FILTER);
+  const [timelineGranularity, setTimelineGranularity] = useState<'year' | 'month' | 'day'>('month');
 
   // 弹窗与扩展能力状态
   const [donateModalOpen, setDonateModalOpen] = useState(false);
@@ -83,17 +190,27 @@ export function App() {
   });
 
   const [vlmModalOpen, setVlmModalOpen] = useState(false);
-  const [vlmConfig, setVlmConfig] = useState<VlmConfig>({
-    enabled: false,
-    provider: 'ollama',
-    base_url: 'http://127.0.0.1:11434',
-    model: 'qwen2.5vl:7b',
-    api_key: '',
-  });
+  const [quickOrganizeOpen, setQuickOrganizeOpen] = useState(false);
+  const [organizeModalOpts, setOrganizeModalOpts] = useState<{
+    tab: 'organize' | 'smart';
+    scopeType: 'all' | 'source' | 'album' | 'node';
+    scopeId: string;
+  }>({ tab: 'organize', scopeType: 'all', scopeId: '' });
+  const [albumThemes, setAlbumThemes] = useState<AlbumThemeItem[]>([]);
+  const [tagCategories, setTagCategories] = useState<string[]>([]);
+  const [tagCatalog, setTagCatalog] = useState<TagDefinition[]>([]);
+  const [libraryFilter, setLibraryFilter] = useState<GalleryFilterState>(EMPTY_GALLERY_FILTER);
+  const [libraryRefreshToken, setLibraryRefreshToken] = useState(0);
+  const [helpTriageOpen, setHelpTriageOpen] = useState(false);
+  const [reclusterSummary, setReclusterSummary] = useState<{
+    albums_created: number;
+    assets_grouped: number;
+  } | null>(null);
 
   const [activeAsset, setActiveAsset] = useState<AssetItem | null>(null);
   const [manualFolderModal, setManualFolderModal] = useState(false);
   const [manualFolderPath, setManualFolderPath] = useState('');
+  const [userPrefs, setUserPrefs] = useState<UserPreferences>(DEFAULT_PREFERENCES);
 
   const refreshCore = useCallback(async () => {
     const [
@@ -106,6 +223,10 @@ export function App() {
       propRes,
       aiRes,
       overviewRes,
+      facetsRes,
+      themesRes,
+      tagsRes,
+      prefsRes,
     ] = await Promise.all([
       api.listSources(),
       api.getTaxonomyTree(false),
@@ -116,7 +237,13 @@ export function App() {
       api.listProposals('pending'),
       api.getAiStatus(),
       api.getOverview(),
+      api.getGalleryFacets(),
+      api.listAlbumThemes(),
+      api.listTagCatalog(),
+      api.getUserPreferences(),
     ]);
+    setUserPrefs(prefsRes.preferences);
+    applyPreferencesToDom(prefsRes.preferences);
     setSources(srcList);
     setTreeRoots(treeRes.roots);
     setAlbums(albumRes.items);
@@ -125,12 +252,17 @@ export function App() {
     setScanStatus(scanRes);
     setAiStatus(aiRes);
     setOverview(overviewRes);
+    setGalleryFacets(facetsRes);
+    setAlbumThemes(themesRes.items);
+    setTagCategories(tagsRes.categories);
+    setTagCatalog(tagsRes.items);
     setPendingProposalsCount(
       (propRes.summary.pending ?? 0) +
         (propRes.summary.modified ?? 0) +
         (propRes.summary.approved ?? 0),
     );
     setDedupRefreshTrigger((n) => n + 1);
+    setLibraryRefreshToken((n) => n + 1);
   }, []);
 
   const refreshAssets = useCallback(async () => {
@@ -147,12 +279,26 @@ export function App() {
             triage_status: triageFilter,
             limit: 240,
           }),
-      api.getTimeline(triageFilter, trimmed),
+      api.getTimeline({
+        triageStatus: triageFilter,
+        granularity: timelineGranularity,
+        q: trimmed,
+        sourceId: timelineFilter.sourceId || undefined,
+        device: timelineFilter.device || undefined,
+        mediaKind: timelineFilter.mediaKind,
+        personIds: timelineFilter.personIds,
+        cities: timelineFilter.cities,
+        themes: timelineFilter.themes,
+        tags: timelineFilter.tags,
+        year: timelineFilter.year,
+        yearMonth: timelineFilter.yearMonth,
+      }),
     ]);
     setNodeAssets(nodeRes.items);
     setTimelineGroups(tlRes.groups);
     setTimelineTotal(tlRes.total);
-  }, [selectedNodeId, triageFilter, query]);
+    setLibraryRefreshToken((n) => n + 1);
+  }, [selectedNodeId, triageFilter, query, timelineGranularity, timelineFilter]);
 
   const refreshCoreRef = useRef(refreshCore);
   refreshCoreRef.current = refreshCore;
@@ -266,6 +412,53 @@ export function App() {
     void api.listAssets({ person_id: selectedPersonId, limit: 300 }).then((r) => setPersonAssets(r.items));
   }, [ready, selectedPersonId]);
 
+  const handleBatchTriage = async (assetIds: string[], status: 'normal' | 'ignored') => {
+    if (assetIds.length === 0) return;
+    try {
+      const res = await api.triageAssets(assetIds, status);
+      setSidecarBanner(
+        status === 'normal'
+          ? `已将 ${res.updated} 张照片恢复为「正常相册」。`
+          : `已忽略 ${res.updated} 张杂图。`,
+      );
+      await Promise.all([refreshCore(), refreshAssets()]);
+    } catch (err) {
+      setSidecarBanner(`批量标记失败：${String(err)}`);
+    }
+  };
+
+  const handleBatchTrashJunk = async (assetIds: string[]) => {
+    if (assetIds.length === 0) return;
+    try {
+      const res = await api.trashJunkAssets(assetIds, 'trash');
+      setSidecarBanner(`已安全将 ${res.deleted_count} 张杂图移入系统回收站。`);
+      await Promise.all([refreshCore(), refreshAssets()]);
+    } catch (err) {
+      setSidecarBanner(`清理杂图失败：${String(err)}`);
+    }
+  };
+
+  useEffect(() => {
+    if (!window.organizerBridge?.onMenuAction) return;
+    return window.organizerBridge.onMenuAction((action) => {
+      if (action === 'add-folders') {
+        void handleAddFolders();
+      } else if (action === 'quick-organize') {
+        setQuickOrganizeOpen(true);
+      } else if (action === 'open-rename') {
+        openRenameRef.current();
+      } else if (action === 'open-help') {
+        setHelpTriageOpen(true);
+      } else if (action === 'open-vlm') {
+        setVlmModalOpen(true);
+      } else if (action === 'open-update') {
+        setUpdateModalOpen(true);
+      } else if (action === 'open-donate') {
+        setDonateModalOpen(true);
+      }
+    });
+  }, []);
+
   const handleAddFolders = async () => {
     try {
       setSidecarBanner(null);
@@ -324,11 +517,56 @@ export function App() {
   };
 
   const handleOpenGlobalRename = () => {
-    if (activeView === 'mindmap' && selectedNodeId) {
+    if (activeView === 'people' && selectedPersonId) {
+      const person = people.find((p) => p.id === selectedPersonId);
+      const label = person?.name || person?.display_label || '当前人物';
+      setRenameState({
+        open: true,
+        personId: selectedPersonId,
+        scopeLabel: `人像图集「${label}」 (${personAssets.length} 张)`,
+      });
+      return;
+    }
+    if (activeView === 'albums' && selectedAlbumId) {
+      const album = albums.find((a) => a.id === selectedAlbumId);
+      setRenameState({
+        open: true,
+        albumId: selectedAlbumId,
+        scopeLabel: `图集「${album?.title || '当前图集'}」 (${albumAssets.length} 张)`,
+      });
+      return;
+    }
+    if (activeView === 'mindmap' && selectedNodeId && selectedNodeId !== 'domain_photo') {
       setRenameState({
         open: true,
         nodeId: selectedNodeId,
         scopeLabel: `当前分类节点下照片 (${nodeAssets.length} 张)`,
+      });
+      return;
+    }
+    const activeCtxFilter =
+      activeView === 'timeline'
+        ? timelineFilter
+        : activeView === 'library'
+          ? libraryFilter
+          : null;
+    if (activeCtxFilter?.personIds.length === 1) {
+      const pid = activeCtxFilter.personIds[0];
+      const person = people.find((p) => p.id === pid);
+      const label = person?.name || person?.display_label || '筛选人物';
+      setRenameState({
+        open: true,
+        personId: pid,
+        scopeLabel: `人像筛选「${label}」`,
+      });
+      return;
+    }
+    if (activeCtxFilter?.cities.length === 1) {
+      const city = activeCtxFilter.cities[0];
+      setRenameState({
+        open: true,
+        city,
+        scopeLabel: `地点足迹「${city}」`,
       });
       return;
     }
@@ -338,8 +576,10 @@ export function App() {
       scopeLabel: `全部已扫描照片 (${timelineTotal} 张)`,
     });
   };
+  const openRenameRef = useRef(handleOpenGlobalRename);
+  openRenameRef.current = handleOpenGlobalRename;
 
-  const appVersion = overview?.version || '0.2.0';
+  const appVersion = overview?.version || '0.2.1';
 
   return (
     <div className="app-shell">
@@ -351,21 +591,33 @@ export function App() {
           await api.toggleWatchSource(id, nextWatch);
           await refreshCore();
         }}
+        onToggleLockSource={async (id, nextLock) => {
+          await api.toggleSourceLock(id, nextLock);
+          setSidecarBanner(
+            nextLock
+              ? '🔒 已锁定该图库源：全库整理、重命名、去重或重识别都将自动保护跳过其内部所有照片。'
+              : '🔓 已解锁该图库源，恢复常规管理。',
+          );
+          await Promise.all([refreshCore(), refreshAssets()]);
+        }}
         onDeleteSource={async (id) => {
           await api.deleteSource(id);
           await refreshCore();
         }}
-        totalPhotos={timelineTotal}
+        totalPhotos={overview?.total_photos ?? timelineTotal}
         albumsCount={albums.length}
         peopleCount={people.length}
         gpsTotal={placesStats.gps_total}
+        tagsCount={tagCatalog.length}
         dedupGroupsCount={overview?.dedup_groups_count ?? 0}
         pendingProposalsCount={pendingProposalsCount}
+        showDonateCard={userPrefs.show_donate_card}
         onOpenDonate={() => setDonateModalOpen(true)}
       />
 
       <main className="main-area">
         <SearchBar
+          activeView={activeView}
           query={query}
           onQueryChange={setQuery}
           triageFilter={triageFilter}
@@ -380,6 +632,10 @@ export function App() {
             const st = await api.triggerScan();
             setScanStatus(st);
           }}
+          onOpenQuickOrganize={() => {
+            setOrganizeModalOpts({ tab: 'organize', scopeType: 'all', scopeId: '' });
+            setQuickOrganizeOpen(true);
+          }}
           onOpenRename={handleOpenGlobalRename}
           onTriggerAi={async () => {
             try {
@@ -390,27 +646,14 @@ export function App() {
               setSidecarBanner(`启动智能识别失败：${String(err)}`);
             }
           }}
-          onOpenVlmModal={async () => {
-            const cfg = await api.getVlmConfig();
-            setVlmConfig(cfg);
+          onOpenVlmModal={() => {
             setVlmModalOpen(true);
           }}
           hasSources={sources.length > 0}
         />
 
         {sidecarBanner && (
-          <div
-            style={{
-              background: '#fff7ed',
-              color: '#c2410c',
-              padding: '6px 18px',
-              fontSize: 12.5,
-              borderBottom: '1px solid #fed7aa',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            }}
-          >
+          <div className="sidecar-banner">
             <span>{sidecarBanner}</span>
             <button
               type="button"
@@ -433,6 +676,10 @@ export function App() {
               updateResult={updateResult}
               onAddFolders={handleAddFolders}
               onScanAndAnalyze={handleScanAndAnalyze}
+              onOpenQuickOrganize={() => {
+            setOrganizeModalOpts({ tab: 'organize', scopeType: 'all', scopeId: '' });
+            setQuickOrganizeOpen(true);
+          }}
               onOpenRename={handleOpenGlobalRename}
               onJumpView={setActiveView}
               onOpenDonate={() => setDonateModalOpen(true)}
@@ -445,12 +692,49 @@ export function App() {
             />
           )}
 
+          {activeView === 'library' && (
+            <AllLibraryView
+              query={query}
+              facets={galleryFacets}
+              filter={libraryFilter}
+              onChangeFilter={setLibraryFilter}
+              treeRoots={treeRoots}
+              albums={albums}
+              people={people}
+              tagCatalog={tagCatalog}
+              refreshToken={libraryRefreshToken}
+              onBatchAssignNode={async (assetIds, nodeId) => {
+                const res = await api.batchAssignNode(assetIds, nodeId);
+                if (res.skipped_locked) {
+                  setSidecarBanner(`已归类 ${res.updated_count} 张照片（跳过 ${res.skipped_locked} 张锁定照片）。`);
+                }
+                await Promise.all([refreshCore(), refreshAssets()]);
+              }}
+              onOpenRenameForAssets={(assetIds, scopeLabel) => {
+                setRenameState({
+                  open: true,
+                  assetIds,
+                  scopeLabel,
+                });
+              }}
+              onOpenQuickOrganize={() => {
+                setOrganizeModalOpts({ tab: 'organize', scopeType: 'all', scopeId: '' });
+                setQuickOrganizeOpen(true);
+              }}
+              onRefreshLibrary={async () => {
+                await Promise.all([refreshCore(), refreshAssets()]);
+              }}
+              onOpenAsset={setActiveAsset}
+            />
+          )}
+
           {activeView === 'mindmap' && (
             <MindMapView
               roots={treeRoots}
               selectedNodeId={selectedNodeId}
               onSelectNode={setSelectedNodeId}
               assets={nodeAssets}
+              triageFilter={triageFilter}
               onCreateChildNode={async (parentId, name) => {
                 await api.createNode(parentId, name);
                 await refreshCore();
@@ -471,6 +755,8 @@ export function App() {
                 await api.batchAssignNode(assetIds, nodeId);
                 await Promise.all([refreshCore(), refreshAssets()]);
               }}
+              onBatchTriage={handleBatchTriage}
+              onBatchTrashJunk={handleBatchTrashJunk}
               onOpenRenameForAssets={(assetIds, nodeId, scopeLabel) => {
                 setRenameState({
                   open: true,
@@ -484,22 +770,58 @@ export function App() {
           )}
 
           {activeView === 'timeline' && (
-            <TimelineView groups={timelineGroups} onOpenAsset={setActiveAsset} />
+            <TimelineView
+              groups={timelineGroups}
+              facets={galleryFacets}
+              filter={timelineFilter}
+              onChangeFilter={setTimelineFilter}
+              granularity={timelineGranularity}
+              onGranularityChange={setTimelineGranularity}
+              triageFilter={triageFilter}
+              treeRoots={treeRoots}
+              onBatchAssignNode={async (assetIds, nodeId) => {
+                await api.batchAssignNode(assetIds, nodeId);
+                await Promise.all([refreshCore(), refreshAssets()]);
+              }}
+              onBatchTriage={handleBatchTriage}
+              onBatchTrashJunk={handleBatchTrashJunk}
+              onOpenRenameForAssets={(assetIds, scopeLabel) => {
+                setRenameState({
+                  open: true,
+                  assetIds,
+                  scopeLabel,
+                });
+              }}
+              onOpenAsset={setActiveAsset}
+            />
           )}
 
           {activeView === 'albums' && (
             <AlbumsView
               albums={albums}
+              people={people}
+              albumThemes={albumThemes}
+              facets={galleryFacets}
+              query={query}
               selectedAlbumId={selectedAlbumId}
               albumAssets={albumAssets}
               onSelectAlbum={setSelectedAlbumId}
-              onCreateAlbum={async (title) => {
-                await api.createAlbum(title);
+              onCreateAlbum={async (title, themeCategory) => {
+                await api.createAlbum(title, [], themeCategory);
                 await refreshCore();
               }}
+              reclusterSummary={reclusterSummary}
               onReclusterAlbums={async () => {
-                await api.reclusterAlbums();
-                await refreshCore();
+                try {
+                  const res = await api.reclusterAlbums();
+                  setReclusterSummary(res);
+                  setSidecarBanner(
+                    `时空重聚类完成：按地级市与时间自动生成 ${res.albums_created} 个事件图集（涵盖 ${res.assets_grouped} 张照片）。`,
+                  );
+                  await refreshCore();
+                } catch (err) {
+                  setSidecarBanner(`时空重聚类失败：${String(err)}`);
+                }
               }}
               onOpenRenameAlbum={(albumId, title) => {
                 setRenameState({
@@ -508,13 +830,54 @@ export function App() {
                   scopeLabel: `图集「${title}」`,
                 });
               }}
+              onOpenRenameAssets={(assetIds, scopeLabel) => {
+                setRenameState({
+                  open: true,
+                  assetIds,
+                  scopeLabel,
+                });
+              }}
+              onOpenOrganizeAlbum={(albumId, tab) => {
+                setOrganizeModalOpts({
+                  tab,
+                  scopeType: albumId ? 'album' : 'all',
+                  scopeId: albumId,
+                });
+                setQuickOrganizeOpen(true);
+              }}
+              onRefreshLibrary={async () => {
+                await Promise.all([refreshCore(), refreshAssets()]);
+              }}
+              onRefreshAlbumAssets={async () => {
+                if (selectedAlbumId) {
+                  const r = await api.listAssets({ album_id: selectedAlbumId, limit: 300 });
+                  setAlbumAssets(r.items);
+                }
+              }}
               onOpenAsset={setActiveAsset}
+            />
+          )}
+
+          {activeView === 'tags' && (
+            <TagsView
+              categories={tagCategories}
+              tags={tagCatalog}
+              query={query}
+              onSelectTagForFilter={(tagName) => {
+                setLibraryFilter({ ...EMPTY_GALLERY_FILTER, tags: [tagName] });
+                setActiveView('library');
+              }}
+              onRefreshLibrary={async () => {
+                await Promise.all([refreshCore(), refreshAssets()]);
+              }}
             />
           )}
 
           {activeView === 'people' && (
             <PeopleView
               people={people}
+              albums={albums}
+              query={query}
               selectedPersonId={selectedPersonId}
               personAssets={personAssets}
               onSelectPerson={setSelectedPersonId}
@@ -526,9 +889,30 @@ export function App() {
                 await api.mergePeople(sourceIds, targetId);
                 await refreshCore();
               }}
-              onHidePerson={async (pid) => {
-                await api.hidePerson(pid, true);
+              onHidePerson={async (pid, isHidden = true) => {
+                await api.hidePerson(pid, isHidden);
                 await refreshCore();
+              }}
+              onOpenRenamePerson={(pid, label, count) => {
+                setRenameState({
+                  open: true,
+                  personId: pid,
+                  scopeLabel: `人像图集「${label}」 (${count} 张)`,
+                });
+              }}
+              onOpenRenameAssets={(assetIds, scopeLabel) => {
+                setRenameState({
+                  open: true,
+                  assetIds,
+                  scopeLabel,
+                });
+              }}
+              onRefreshLibrary={async () => {
+                await Promise.all([refreshCore(), refreshAssets()]);
+                if (selectedPersonId) {
+                  const pplRes = await api.listAssets({ person_id: selectedPersonId, limit: 300 });
+                  setPersonAssets(pplRes.items);
+                }
               }}
               onOpenAsset={setActiveAsset}
             />
@@ -538,10 +922,17 @@ export function App() {
             <PlacesView
               gpsTotal={placesStats.gps_total}
               places={placesStats.places}
+              query={query}
               onFilterByCity={(city) => {
-                setQuery(city);
-                setSelectedNodeId('domain_photo');
-                setActiveView('mindmap');
+                setTimelineFilter({ ...EMPTY_GALLERY_FILTER, cities: [city] });
+                setActiveView('timeline');
+              }}
+              onOpenRenameCity={(city, count) => {
+                setRenameState({
+                  open: true,
+                  city,
+                  scopeLabel: `地点足迹「${city}」 (${count} 张)`,
+                });
               }}
             />
           )}
@@ -563,14 +954,47 @@ export function App() {
               }}
             />
           )}
+
+          {activeView === 'settings' && (
+            <SettingsView
+              preferences={userPrefs}
+              appVersion={appVersion}
+              updateResult={updateResult}
+              onSavePreferences={async (nextPrefs) => {
+                const res = await api.saveUserPreferences(nextPrefs);
+                setUserPrefs(res.preferences);
+                applyPreferencesToDom(res.preferences);
+              }}
+              onOpenVlmModal={() => setVlmModalOpen(true)}
+              onOpenUpdateModal={() => setUpdateModalOpen(true)}
+              onJumpView={setActiveView}
+              onRefreshLibrary={async () => {
+                await Promise.all([refreshCore(), refreshAssets()]);
+              }}
+            />
+          )}
         </div>
       </main>
 
       <PhotoModal
         asset={activeAsset}
         nodes={treeRoots}
+        tagCatalog={tagCatalog}
+        albums={albums}
+        people={people}
         onClose={() => setActiveAsset(null)}
         onAssignNode={handleAssignNode}
+        onUpdatedAsset={async () => {
+          await Promise.all([refreshCore(), refreshAssets()]);
+          if (selectedAlbumId) {
+            const albumRes = await api.listAssets({ album_id: selectedAlbumId, limit: 300 });
+            setAlbumAssets(albumRes.items);
+          }
+          if (selectedPersonId) {
+            const pplRes = await api.listAssets({ person_id: selectedPersonId, limit: 300 });
+            setPersonAssets(pplRes.items);
+          }
+        }}
       />
 
       <DonateModal open={donateModalOpen} onClose={() => setDonateModalOpen(false)} />
@@ -607,7 +1031,48 @@ export function App() {
         assetIds={renameState.assetIds}
         nodeId={renameState.nodeId}
         albumId={renameState.albumId}
+        personId={renameState.personId}
+        city={renameState.city}
         scopeLabel={renameState.scopeLabel}
+        defaultTemplate={userPrefs.default_rename_template}
+        customPresets={userPrefs.custom_rename_presets}
+        onCompleted={async () => {
+          await Promise.all([refreshCore(), refreshAssets()]);
+          if (selectedAlbumId) {
+            const albumRes = await api.listAssets({ album_id: selectedAlbumId, limit: 300 });
+            setAlbumAssets(albumRes.items);
+          }
+          if (selectedPersonId) {
+            const pplRes = await api.listAssets({ person_id: selectedPersonId, limit: 300 });
+            setPersonAssets(pplRes.items);
+          }
+        }}
+      />
+
+      <AiConfigModal
+        open={vlmModalOpen}
+        onClose={() => setVlmModalOpen(false)}
+        onSaved={(savedCfg) => {
+          setSidecarBanner(
+            savedCfg.enabled
+              ? `已启用 AI 视觉大模型（${savedCfg.model}），识别时将智能扩展新场景分类。`
+              : '已切换为仅使用本地内置识别引擎。',
+          );
+        }}
+      />
+
+      <OneClickOrganizeModal
+        open={quickOrganizeOpen}
+        onClose={() => setQuickOrganizeOpen(false)}
+        sources={sources}
+        albums={albums}
+        albumThemes={albumThemes}
+        treeRoots={treeRoots}
+        totalPhotos={overview?.total_photos ?? 0}
+        junkCount={overview?.junk_suspected_count ?? 0}
+        initialTab={organizeModalOpts.tab}
+        initialScopeType={organizeModalOpts.scopeType}
+        initialScopeId={organizeModalOpts.scopeId}
         onCompleted={async () => {
           await Promise.all([refreshCore(), refreshAssets()]);
           if (selectedAlbumId) {
@@ -617,103 +1082,39 @@ export function App() {
         }}
       />
 
-      {vlmModalOpen && (
-        <div className="modal-backdrop" onClick={() => setVlmModalOpen(false)}>
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              background: '#fff',
-              borderRadius: 12,
-              padding: 20,
-              width: 460,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 12,
-            }}
-          >
-            <strong>可选视觉大模型精修设置</strong>
-            <div style={{ fontSize: 12, color: '#64748b' }}>
-              默认全流程均可在本地离线免费运行；仅对低把握度的疑难照片，可按需开启本地视觉大模型或云端接口进行辅助精修分类。
-            </div>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-              <input
-                type="checkbox"
-                checked={vlmConfig.enabled}
-                onChange={(e) => setVlmConfig({ ...vlmConfig, enabled: e.target.checked })}
-              />
-              启用可选疑难照片精修
-            </label>
-            <select
-              value={vlmConfig.provider}
-              onChange={(e) =>
-                setVlmConfig({ ...vlmConfig, provider: e.target.value as 'ollama' | 'openai_compat' })
-              }
-              style={{ height: 36, borderRadius: 8, border: '1px solid #cbd5e1', padding: '0 8px' }}
-            >
-              <option value="ollama">本地大模型引擎 (隐私优先)</option>
-              <option value="openai_compat">自定义兼容接口 (云端或局域网服务)</option>
-            </select>
-            <input
-              value={vlmConfig.base_url}
-              onChange={(e) => setVlmConfig({ ...vlmConfig, base_url: e.target.value })}
-              placeholder="服务地址，例如 http://127.0.0.1:11434"
-              style={{ height: 36, borderRadius: 8, border: '1px solid #cbd5e1', padding: '0 10px' }}
-            />
-            <input
-              value={vlmConfig.model}
-              onChange={(e) => setVlmConfig({ ...vlmConfig, model: e.target.value })}
-              placeholder="模型名称，例如 qwen2.5vl:7b"
-              style={{ height: 36, borderRadius: 8, border: '1px solid #cbd5e1', padding: '0 10px' }}
-            />
-            {vlmConfig.provider === 'openai_compat' && (
-              <input
-                type="password"
-                value={vlmConfig.api_key}
-                onChange={(e) => setVlmConfig({ ...vlmConfig, api_key: e.target.value })}
-                placeholder="接口访问密钥（如需要）"
-                style={{ height: 36, borderRadius: 8, border: '1px solid #cbd5e1', padding: '0 10px' }}
-              />
-            )}
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button type="button" className="btn" onClick={() => setVlmModalOpen(false)}>
-                取消
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={async () => {
-                  await api.updateVlmConfig(vlmConfig);
-                  setVlmModalOpen(false);
-                }}
-              >
-                保存设置
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <HelpTriageModal
+        open={helpTriageOpen}
+        onClose={() => setHelpTriageOpen(false)}
+        onJumpToTriage={() => {
+          setTriageFilter('junk_suspected');
+          setActiveView('timeline');
+        }}
+      />
 
       {manualFolderModal && (
         <div className="modal-backdrop" onClick={() => setManualFolderModal(false)}>
           <div
+            className="modal-dialog"
             onClick={(e) => e.stopPropagation()}
             style={{
-              background: '#fff',
-              borderRadius: 12,
-              padding: 20,
-              width: 440,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 12,
+              width: 'min(440px, 94vw)',
+              padding: 22,
+              gap: 14,
             }}
           >
-            <strong>输入本地照片文件夹路径</strong>
+            <strong style={{ fontSize: 15.5, color: 'var(--text-primary)' }}>输入本地照片文件夹路径</strong>
             <input
               autoFocus
               value={manualFolderPath}
               onChange={(e) => setManualFolderPath(e.target.value)}
               placeholder="例如：D:\我的照片"
-              style={{ height: 38, borderRadius: 8, border: '1px solid #cbd5e1', padding: '0 10px' }}
+              style={{
+                height: 38,
+                borderRadius: 10,
+                border: '1px solid var(--border-strong)',
+                padding: '0 12px',
+                fontSize: 13,
+              }}
             />
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button type="button" className="btn" onClick={() => setManualFolderModal(false)}>

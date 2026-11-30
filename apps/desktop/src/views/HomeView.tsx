@@ -1,16 +1,23 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
+  ArrowRight,
   Check,
+  CheckCircle2,
+  ChevronRight,
   Copy,
   FolderPlus,
   Heart,
+  History,
   Image as ImageIcon,
+  Images,
   Layers,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   Tag,
   Trash2,
+  Wand2,
   Zap,
 } from 'lucide-react';
 import authorAvatar from '../assets/author-avatar.png';
@@ -26,6 +33,7 @@ interface HomeViewProps {
   updateResult: UpdateCheckResult | null;
   onAddFolders: () => Promise<void>;
   onScanAndAnalyze: () => Promise<void>;
+  onOpenQuickOrganize: () => void;
   onOpenRename: () => void;
   onJumpView: (view: ActiveView) => void;
   onOpenDonate: () => void;
@@ -49,11 +57,17 @@ function formatModeLabel(mode: string): string {
   return mode;
 }
 
-function formatStatusBadge(status: string): { label: string; bg: string; color: string } {
-  if (status === 'completed') return { label: '已完成', bg: '#dcfce7', color: '#15803d' };
-  if (status === 'rolled_back') return { label: '已撤销', bg: '#f1f5f9', color: '#475569' };
-  if (status === 'partial_failed') return { label: '部分成功', bg: '#fef3c7', color: '#b45309' };
-  return { label: '执行中', bg: '#dbeafe', color: '#1d4ed8' };
+function formatStatusBadge(status: string): { label: string; bg: string; color: string; dot: string } {
+  if (status === 'completed') {
+    return { label: '已完成', bg: '#ecfdf5', color: '#006645', dot: '#10b981' };
+  }
+  if (status === 'rolled_back') {
+    return { label: '已撤销', bg: '#f1f5f9', color: '#475569', dot: '#94a3b8' };
+  }
+  if (status === 'partial_failed') {
+    return { label: '部分成功', bg: '#fffbeb', color: '#b45309', dot: '#f59e0b' };
+  }
+  return { label: '执行中', bg: '#eef4ff', color: '#0050cb', dot: '#0066ff' };
 }
 
 export function HomeView({
@@ -64,6 +78,7 @@ export function HomeView({
   updateResult,
   onAddFolders,
   onScanAndAnalyze,
+  onOpenQuickOrganize,
   onOpenRename,
   onJumpView,
   onOpenDonate,
@@ -72,9 +87,21 @@ export function HomeView({
 }: HomeViewProps) {
   const [copiedWx, setCopiedWx] = useState(false);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
+  const [batchFilter, setBatchFilter] = useState<'all' | 'organize' | 'rename' | 'dedup'>('all');
 
   const isBusy = Boolean(scanStatus?.is_scanning || aiStatus?.progress?.is_running);
-  const categorizedPct = overview?.categorized_pct ?? 0;
+  const categorizedPct = Math.min(100, Math.max(0, overview?.categorized_pct ?? 0));
+  const ringRadius = 36;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - categorizedPct / 100);
+
+  const recentBatches = overview?.recent_batches ?? [];
+  const filteredBatches = useMemo(() => {
+    if (batchFilter === 'rename') return recentBatches.filter((b) => b.mode === 'rename');
+    if (batchFilter === 'dedup') return recentBatches.filter((b) => b.mode === 'dedup');
+    if (batchFilter === 'organize') return recentBatches.filter((b) => b.mode === 'move' || b.mode === 'copy');
+    return recentBatches;
+  }, [recentBatches, batchFilter]);
 
   const handleCopyWechat = async () => {
     try {
@@ -88,26 +115,28 @@ export function HomeView({
 
   return (
     <div className="home-scroll">
-      {/* 顶部 Hero 主看板 */}
+      {/* Stitch Studio Atmospheric Hero Banner */}
       <section className="home-hero">
-        <div style={{ minWidth: 0, flex: 1 }}>
+        <div style={{ minWidth: 0 }}>
           <div className="home-hero-badge">
-            <Sparkles size={13} />
+            <ShieldCheck size={13} />
             <span>
-              文件处理 v{appVersion} · 纯中文界面 · 离线本地处理保护隐私
+              文件处理 v{appVersion} · 本地端侧引擎 · 100% 隐私零上云
             </span>
           </div>
-          <h1 style={{ margin: 0, fontSize: 23, fontWeight: 800, letterSpacing: 0.2 }}>
-            智能梳理你的每一张照片与文件夹
-          </h1>
-          <p style={{ margin: '8px 0 0', fontSize: 13, opacity: 0.92, lineHeight: 1.55 }}>
+          <h1 className="home-hero-title">智能梳理你的每一张照片与文件夹</h1>
+          <p className="home-hero-desc">
             自动识别人像、旅行地点、风景与证件截图；支持彩色脑图拖拽分类、一键按规则重命名、自动检测清理重复照片，所有整理操作均可随时一键撤销。
           </p>
 
           <div className="home-hero-actions">
             <button type="button" className="hero-btn white" onClick={() => void onAddFolders()}>
-              <FolderPlus size={15} />
+              <FolderPlus size={15} color="#0066ff" />
               添加本地文件夹
+            </button>
+            <button type="button" className="hero-btn glass" onClick={onOpenQuickOrganize}>
+              <Wand2 size={15} />
+              一键整理文件夹
             </button>
             <button
               type="button"
@@ -124,314 +153,425 @@ export function HomeView({
             </button>
             <button type="button" className="hero-btn glass" onClick={onOpenRename}>
               <Tag size={15} />
-              一键按规则重命名
+              按规则重命名
             </button>
             <button type="button" className="hero-btn glass" onClick={() => onJumpView('dedup')}>
               <Trash2 size={15} />
-              一键自动去重
+              自动去重
             </button>
           </div>
         </div>
 
+        {/* Glassmorphic Health & Progress Card with SVG Ring */}
         <div className="hero-progress-box">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-            <span style={{ fontSize: 12.5, opacity: 0.9 }}>资料库归类完成度</span>
-            <strong style={{ fontSize: 22 }}>{categorizedPct}%</strong>
-          </div>
-          <div
-            style={{
-              marginTop: 8,
-              height: 7,
-              borderRadius: 999,
-              background: 'rgba(255,255,255,0.22)',
-              overflow: 'hidden',
-            }}
-          >
-            <div
-              style={{
-                width: `${Math.min(100, Math.max(0, categorizedPct))}%`,
-                height: '100%',
-                borderRadius: 999,
-                background: '#fff',
-                transition: 'width 0.35s ease',
-              }}
-            />
-          </div>
-          <div style={{ marginTop: 10, fontSize: 11.5, opacity: 0.9, lineHeight: 1.5 }}>
-            <div>
-              已添加 {overview?.sources_count ?? 0} 个文件夹（{overview?.watching_count ?? 0} 个实时守护中）
+          <div className="hero-progress-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 700, color: '#ffffff' }}>
+              <CheckCircle2 size={16} color="#6ee7b7" />
+              <span>资料库归类完成度</span>
             </div>
-            <div>
-              待处理疑似废片 {overview?.junk_suspected_count ?? 0} 张 · 待审提案{' '}
-              {overview?.pending_proposals_count ?? 0} 项
+            <span className="hero-progress-tag">本地隐私守护</span>
+          </div>
+
+          <div className="hero-progress-body">
+            <div className="hero-ring-wrap">
+              <svg width="86" height="86" viewBox="0 0 88 88" style={{ transform: 'rotate(-90deg)' }}>
+                <circle
+                  cx="44"
+                  cy="44"
+                  r={ringRadius}
+                  fill="none"
+                  stroke="rgba(255, 255, 255, 0.16)"
+                  strokeWidth="7.5"
+                />
+                <circle
+                  cx="44"
+                  cy="44"
+                  r={ringRadius}
+                  fill="none"
+                  stroke="#4edea3"
+                  strokeWidth="7.5"
+                  strokeLinecap="round"
+                  strokeDasharray={ringCircumference}
+                  strokeDashoffset={ringOffset}
+                  style={{ transition: 'stroke-dashoffset 0.4s ease' }}
+                />
+              </svg>
+              <div className="hero-ring-center">
+                <span className="hero-ring-val">{categorizedPct}%</span>
+                <span className="hero-ring-lbl">归类度</span>
+              </div>
             </div>
+
+            <div className="hero-metric-list">
+              <div className="hero-metric-row">
+                <span style={{ color: 'rgba(226, 232, 240, 0.72)' }}>本地目录</span>
+                <strong className="tabular-nums" style={{ color: '#ffffff' }}>
+                  {overview?.sources_count ?? 0} 个 ({overview?.watching_count ?? 0} 守护中)
+                </strong>
+              </div>
+              <div className="hero-metric-row">
+                <span style={{ color: 'rgba(226, 232, 240, 0.72)' }}>疑似杂图</span>
+                <strong className="tabular-nums" style={{ color: '#fcd34d' }}>
+                  {overview?.junk_suspected_count ?? 0} 张
+                </strong>
+              </div>
+              <div className="hero-metric-row">
+                <span style={{ color: 'rgba(226, 232, 240, 0.72)' }}>待审提案</span>
+                <strong className="tabular-nums" style={{ color: '#6ee7b7' }}>
+                  {overview?.pending_proposals_count ?? 0} 项
+                </strong>
+              </div>
+            </div>
+          </div>
+
+          <div className="hero-progress-foot">
+            <span>全量索引与缩略图均存于本机</span>
+            <button type="button" className="hero-foot-link" onClick={() => onJumpView('organize')}>
+              <span>前往审核台</span>
+              <ArrowRight size={13} />
+            </button>
           </div>
         </div>
       </section>
 
-      {/* 四个核心指标卡片 */}
+      {/* 4-Column Stitch KPI Stat Cards */}
       <section className="kpi-grid">
         <div className="kpi-card" onClick={() => onJumpView('timeline')}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: '#64748b', fontSize: 12 }}>
+          <div className="kpi-card-head">
             <span>已纳管照片总数</span>
-            <ImageIcon size={16} color="#2563eb" />
+            <span className="kpi-icon-badge" style={{ background: '#eef4ff', color: '#0066ff' }}>
+              <ImageIcon size={16} />
+            </span>
           </div>
-          <div style={{ fontSize: 24, fontWeight: 800, color: '#0f172a', margin: '6px 0 4px' }}>
-            {overview?.total_photos ?? 0} <span style={{ fontSize: 13, fontWeight: 600 }}>张</span>
+          <div className="kpi-value">
+            {overview?.total_photos ?? 0}
+            <span className="kpi-unit">张</span>
           </div>
-          <div style={{ fontSize: 11.5, color: '#64748b' }}>
-            本周新增 +{overview?.weekly_new ?? 0} · {overview?.people_count ?? 0} 位人物 ·{' '}
-            {overview?.cities_count ?? 0} 个城市
+          <div className="kpi-foot">
+            <span>
+              本周新增 +{overview?.weekly_new ?? 0} · {overview?.people_count ?? 0} 位人物
+            </span>
+            <span className="tabular-nums">{overview?.cities_count ?? 0} 城</span>
           </div>
         </div>
 
         <div className="kpi-card" onClick={() => onJumpView('mindmap')}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: '#64748b', fontSize: 12 }}>
+          <div className="kpi-card-head">
             <span>分类脑图与目录</span>
-            <Layers size={16} color="#059669" />
-          </div>
-          <div style={{ fontSize: 24, fontWeight: 800, color: '#0f172a', margin: '6px 0 4px' }}>
-            {overview?.categories_count ?? 0} 大类{' '}
-            <span style={{ fontSize: 14, fontWeight: 600, color: '#475569' }}>
-              / {overview?.subcategories_count ?? 0} 子类
+            <span className="kpi-icon-badge" style={{ background: '#ecfdf5', color: '#059669' }}>
+              <Layers size={16} />
             </span>
           </div>
-          <div style={{ fontSize: 11.5, color: '#047857' }}>
-            点击进入彩色脑图，支持增删改分类与批量重命名
+          <div className="kpi-value">
+            {overview?.categories_count ?? 0}
+            <span className="kpi-unit">大类 / {overview?.subcategories_count ?? 0} 子类</span>
+          </div>
+          <div className="kpi-foot" style={{ color: '#047857' }}>
+            <span>进入彩色脑图 · 支持拖拽与批量改名</span>
           </div>
         </div>
 
         <div className="kpi-card" onClick={() => onJumpView('dedup')}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: '#64748b', fontSize: 12 }}>
+          <div className="kpi-card-head">
             <span>待清理重复照片</span>
-            <Trash2 size={16} color="#ea580c" />
+            <span className="kpi-icon-badge" style={{ background: '#fff7ed', color: '#ea580c' }}>
+              <Trash2 size={16} />
+            </span>
           </div>
-          <div style={{ fontSize: 24, fontWeight: 800, color: '#ea580c', margin: '6px 0 4px' }}>
-            {overview?.dedup_groups_count ?? 0} <span style={{ fontSize: 13, fontWeight: 600 }}>组</span>
+          <div className="kpi-value" style={{ color: '#ea580c' }}>
+            {overview?.dedup_groups_count ?? 0}
+            <span className="kpi-unit">组</span>
           </div>
-          <div style={{ fontSize: 11.5, color: '#64748b' }}>
-            完全重复 {overview?.dedup_exact_count ?? 0} 组 · 可腾出空间{' '}
-            {formatBytes(overview?.dedup_reclaimable_bytes ?? 0)}
+          <div className="kpi-foot">
+            <span>完全重复 {overview?.dedup_exact_count ?? 0} 组</span>
+            <span
+              className="tabular-nums"
+              style={{
+                padding: '1px 7px',
+                borderRadius: 999,
+                background: '#fff7ed',
+                color: '#c2410c',
+                fontWeight: 600,
+              }}
+            >
+              可省 {formatBytes(overview?.dedup_reclaimable_bytes ?? 0)}
+            </span>
           </div>
         </div>
 
         <div className="kpi-card" onClick={() => onJumpView('organize')}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: '#64748b', fontSize: 12 }}>
+          <div className="kpi-card-head">
             <span>智能整理方案</span>
-            <Sparkles size={16} color="#7c3aed" />
+            <span className="kpi-icon-badge" style={{ background: '#f5f3ff', color: '#7c3aed' }}>
+              <Sparkles size={16} />
+            </span>
           </div>
-          <div style={{ fontSize: 24, fontWeight: 800, color: '#0f172a', margin: '6px 0 4px' }}>
-            {overview?.pending_proposals_count ?? 0}{' '}
-            <span style={{ fontSize: 13, fontWeight: 600 }}>条待确认</span>
+          <div className="kpi-value">
+            {overview?.pending_proposals_count ?? 0}
+            <span className="kpi-unit">条待确认</span>
           </div>
-          <div style={{ fontSize: 11.5, color: '#64748b' }}>
-            预览目标路径与文件名后再移动或复制，全程可回退
+          <div className="kpi-foot">
+            <span>先预演目标路径，支持一键全批撤销</span>
           </div>
         </div>
       </section>
 
-      {/* 中部左右分栏：最近操作历史 & 最近事件图集 */}
+      {/* Mid 2-Column Workspace Panels */}
       <section className="home-mid-split">
         <div className="home-panel">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <strong style={{ fontSize: 14.5 }}>最近整理与重命名记录</strong>
-            <button
-              type="button"
-              className="btn"
-              style={{ height: 28, fontSize: 11.5 }}
-              onClick={() => onJumpView('organize')}
-            >
-              全部历史
-            </button>
-          </div>
+          <div>
+            <div className="home-panel-header">
+              <div className="home-panel-title-wrap">
+                <div className="home-panel-icon" style={{ background: '#eef4ff', color: '#0066ff' }}>
+                  <History size={17} />
+                </div>
+                <div>
+                  <strong style={{ fontSize: 14.5, display: 'block', color: 'var(--text-primary)' }}>
+                    最近整理与重命名记录
+                  </strong>
+                  <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    端侧原子操作日志 · 支持按批次单键还原
+                  </span>
+                </div>
+              </div>
 
-          {!overview?.recent_batches || overview.recent_batches.length === 0 ? (
-            <div style={{ padding: '26px 12px', textAlign: 'center', color: '#94a3b8', fontSize: 12.5 }}>
-              暂无整理执行记录。每一次文件移动、复制与批量重命名都会生成安全批次，支持随时一键还原。
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {overview.recent_batches.slice(0, 5).map((b) => {
-                const badge = formatStatusBadge(b.status);
-                const canRollback = b.status === 'completed' && b.mode !== 'dedup';
-                return (
-                  <div
-                    key={b.id}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 10,
-                      padding: '9px 11px',
-                      borderRadius: 10,
-                      border: '1px solid #e2e8f0',
-                      background: '#f8fafc',
-                    }}
+              <div className="home-seg-tabs">
+                {(
+                  [
+                    ['all', `全部 (${recentBatches.length})`],
+                    ['organize', '归档整理'],
+                    ['rename', '规则重命名'],
+                    ['dedup', '去重清理'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`home-seg-btn ${batchFilter === key ? 'active' : ''}`}
+                    onClick={() => setBatchFilter(key)}
                   >
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <strong style={{ fontSize: 12.5 }}>{formatModeLabel(b.mode)}</strong>
-                        <span
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {filteredBatches.length === 0 ? (
+              <div style={{ padding: '32px 12px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
+                暂无符合条件的整理执行记录。每一次移动、复制与批量重命名都会生成安全批次，支持随时一键还原。
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 12 }}>
+                {filteredBatches.slice(0, 5).map((b) => {
+                  const badge = formatStatusBadge(b.status);
+                  const canRollback = b.status === 'completed' && b.mode !== 'dedup';
+                  return (
+                    <div key={b.id} className="home-batch-row">
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                          <span
+                            style={{
+                              fontSize: 11,
+                              padding: '1px 8px',
+                              borderRadius: 999,
+                              background: 'var(--accent-soft)',
+                              color: 'var(--accent)',
+                              fontWeight: 700,
+                            }}
+                          >
+                            {b.category_label || formatModeLabel(b.mode)}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 11,
+                              padding: '1px 8px',
+                              borderRadius: 999,
+                              background: badge.bg,
+                              color: badge.color,
+                              fontWeight: 600,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 5,
+                            }}
+                          >
+                            <span
+                              style={{
+                                width: 6,
+                                height: 6,
+                                borderRadius: 999,
+                                background: badge.dot,
+                              }}
+                            />
+                            {badge.label}
+                          </span>
+                          <span className="tabular-nums" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                            成功 {b.success_count} 项
+                            {b.failed_count > 0 ? ` · 失败 ${b.failed_count} 项` : ''}
+                          </span>
+                        </div>
+                        <div
                           style={{
                             fontSize: 11,
-                            padding: '1px 7px',
-                            borderRadius: 999,
-                            background: badge.bg,
-                            color: badge.color,
-                            fontWeight: 600,
+                            color: 'var(--text-muted)',
+                            marginTop: 3,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
                           }}
                         >
-                          {badge.label}
-                        </span>
-                        <span style={{ fontSize: 11.5, color: '#64748b' }}>
-                          成功 {b.success_count} 项
-                          {b.failed_count > 0 ? ` · 失败 ${b.failed_count} 项` : ''}
-                        </span>
+                          {b.created_at.slice(0, 16).replace('T', ' ')} · {b.target_root || '原目录'}
+                        </div>
                       </div>
-                      <div
-                        style={{
-                          fontSize: 11,
-                          color: '#94a3b8',
-                          marginTop: 2,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {b.created_at.slice(0, 16).replace('T', ' ')} · {b.target_root || '原目录'}
-                      </div>
-                    </div>
 
-                    {canRollback && (
-                      <button
-                        type="button"
-                        className="btn"
-                        style={{ height: 28, fontSize: 11.5, padding: '0 9px' }}
-                        disabled={rollingBackId === b.id}
-                        onClick={async () => {
-                          setRollingBackId(b.id);
-                          try {
-                            await onRollbackBatch(b.id);
-                          } finally {
-                            setRollingBackId(null);
-                          }
-                        }}
-                      >
-                        <RotateCcw size={12} />
-                        {rollingBackId === b.id ? '撤销中...' : '一键撤销'}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                      {canRollback && (
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ height: 29, fontSize: 11.5, padding: '0 10px' }}
+                          disabled={rollingBackId === b.id}
+                          onClick={async () => {
+                            setRollingBackId(b.id);
+                            try {
+                              await onRollbackBatch(b.id);
+                            } finally {
+                              setRollingBackId(null);
+                            }
+                          }}
+                        >
+                          <RotateCcw size={12} />
+                          {rollingBackId === b.id ? '撤销中...' : '一键撤销'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="home-panel-footer">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <ShieldCheck size={14} color="#059669" />
+              每次批量修改均记录映射表，可随时无损撤回
+            </span>
+            <button
+              type="button"
+              className="gf-link-btn"
+              onClick={() => onJumpView('organize')}
+            >
+              <span>全部历史</span>
+              <ChevronRight size={13} />
+            </button>
+          </div>
         </div>
 
         <div className="home-panel">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <strong style={{ fontSize: 14.5 }}>最近精选图集</strong>
-            <button
-              type="button"
-              className="btn"
-              style={{ height: 28, fontSize: 11.5 }}
-              onClick={() => onJumpView('albums')}
-            >
-              管理全部图集
-            </button>
-          </div>
-
-          {!overview?.recent_albums || overview.recent_albums.length === 0 ? (
-            <div style={{ padding: '26px 12px', textAlign: 'center', color: '#94a3b8', fontSize: 12.5 }}>
-              扫描照片并运行智能识别后，系统将自动按时间与地点聚合成图文并茂的事件图集。
+          <div>
+            <div className="home-panel-header">
+              <div className="home-panel-title-wrap">
+                <div className="home-panel-icon" style={{ background: '#eef4ff', color: '#0066ff' }}>
+                  <Images size={17} />
+                </div>
+                <div>
+                  <strong style={{ fontSize: 14.5, display: 'block', color: 'var(--text-primary)' }}>
+                    最近精选图集与足迹
+                  </strong>
+                  <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    按时空事件与地点自动聚类
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn"
+                style={{ height: 29, fontSize: 11.5 }}
+                onClick={() => onJumpView('albums')}
+              >
+                管理图集
+              </button>
             </div>
-          ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
-              {overview.recent_albums.slice(0, 4).map((album) => (
-                <div
-                  key={album.id}
-                  onClick={() => onJumpView('albums')}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 10,
-                    padding: 8,
-                    borderRadius: 10,
-                    border: '1px solid #e2e8f0',
-                    background: '#f8fafc',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {album.cover_asset_id ? (
-                    <img
-                      src={buildThumbUrl(album.cover_asset_id)}
-                      alt={album.title}
-                      style={{
-                        width: 54,
-                        height: 54,
-                        borderRadius: 8,
-                        objectFit: 'cover',
-                        flexShrink: 0,
-                      }}
-                    />
-                  ) : (
-                    <div
-                      style={{
-                        width: 54,
-                        height: 54,
-                        borderRadius: 8,
-                        background: '#e2e8f0',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        color: '#64748b',
-                        flexShrink: 0,
-                      }}
-                    >
-                      <ImageIcon size={20} />
+
+            {!overview?.recent_albums || overview.recent_albums.length === 0 ? (
+              <div style={{ padding: '32px 12px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
+                扫描照片并运行智能识别后，系统将自动按时间与地点聚合成图文并茂的事件图集。
+              </div>
+            ) : (
+              <div className="home-album-grid" style={{ marginTop: 12 }}>
+                {overview.recent_albums.slice(0, 4).map((album) => (
+                  <div
+                    key={album.id}
+                    className="home-album-card"
+                    onClick={() => onJumpView('albums')}
+                  >
+                    <div className="home-album-cover-wrap">
+                      {album.cover_asset_id ? (
+                        <img src={buildThumbUrl(album.cover_asset_id)} alt={album.title} />
+                      ) : (
+                        <div
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            color: '#64748b',
+                          }}
+                        >
+                          <ImageIcon size={24} />
+                        </div>
+                      )}
+                      <div className="home-album-cover-gradient" />
+                      <span className="home-album-count-pill">{album.asset_count} 张</span>
+                      <div className="home-album-cover-title" title={album.title}>
+                        {album.title}
+                      </div>
                     </div>
-                  )}
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div
-                      style={{
-                        fontSize: 12.5,
-                        fontWeight: 700,
-                        color: '#0f172a',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {album.title}
-                    </div>
-                    <div style={{ fontSize: 11, color: '#64748b', marginTop: 3 }}>
-                      {album.asset_count} 张照片
-                      {album.location_summary ? ` · ${album.location_summary}` : ''}
+                    <div className="home-album-meta">
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {album.location_summary || '本地智能聚合图集'}
+                      </span>
+                      <ChevronRight size={13} color="#94a3b8" />
                     </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="btn"
+            style={{
+              width: '100%',
+              justifyContent: 'center',
+              background: 'var(--bg-surface-low)',
+              color: 'var(--accent)',
+              borderColor: 'var(--accent-border)',
+            }}
+            onClick={() => onJumpView('albums')}
+          >
+            <span>浏览全部图集</span>
+            <ChevronRight size={14} />
+          </button>
         </div>
       </section>
 
-      {/* 底部作者赞赏栏与多端口检查更新栏 */}
+      {/* Bottom Utility Strip: Author Support & Multi-Source Update */}
       <section className="home-bottom-strip">
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <img
             src={authorAvatar}
             alt={AUTHOR_WECHAT_NICKNAME}
             style={{
-              width: 40,
-              height: 40,
-              borderRadius: 12,
+              width: 38,
+              height: 38,
+              borderRadius: 11,
               objectFit: 'cover',
               border: '1.5px solid #fdba74',
             }}
           />
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700, color: '#0f172a' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>
               <span>作者：{AUTHOR_WECHAT_NICKNAME}</span>
               <span
                 style={{
@@ -446,7 +586,7 @@ export function HomeView({
                 微信 {AUTHOR_WECHAT_ID}
               </span>
             </div>
-            <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
               本工具免费本地使用，如对你整理照片文件有帮助，欢迎自愿微信打赏支持作者持续维护。
             </div>
           </div>
