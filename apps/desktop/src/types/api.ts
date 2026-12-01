@@ -152,6 +152,7 @@ export interface LibrarySummary {
   label: string;
   count: number;
   cover_id: string;
+  cover_ids?: string[];
 }
 
 export interface PlaceCluster {
@@ -254,6 +255,19 @@ export interface PlaceStat {
   asset_count: number;
   cover_asset_id: string | null;
   bounds?: PlaceBounds;
+}
+
+export interface CountryPlaceStat {
+  label: string;
+  asset_count: number;
+  cover_asset_id: string;
+  bounds: PlaceBounds;
+}
+
+export interface PlacesStats {
+  gps_total: number;
+  places: PlaceStat[];
+  countries?: CountryPlaceStat[];
 }
 
 export interface ProposalItem {

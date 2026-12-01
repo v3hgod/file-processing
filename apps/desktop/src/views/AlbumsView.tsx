@@ -1,13 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Calendar,
+  Ellipsis,
   FolderInput,
   FolderPlus,
   Image as ImageIcon,
   Images,
+  ListFilter,
   Lock,
-  MapPin,
   Plus,
   Search,
   Sparkles,
@@ -88,6 +88,7 @@ export function AlbumsView({
   const [albumTypeFilter, setAlbumTypeFilter] = useState<string>('all');
   const [themeFilter, setThemeFilter] = useState<string>('all');
   const [albumYearFilter, setAlbumYearFilter] = useState<string>('all');
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const [addingTheme, setAddingTheme] = useState(false);
   const [themeNameInput, setThemeNameInput] = useState('');
@@ -110,6 +111,19 @@ export function AlbumsView({
   const [detailNotice, setDetailNotice] = useState<string | null>(null);
 
   const activeAlbum = albums.find((a) => a.id === selectedAlbumId) ?? null;
+  const overview = useRef<HTMLDivElement>(null);
+  const returnTo = useRef<{ key: string; top: number } | null>(null);
+  useLayoutEffect(() => {
+    if (activeAlbum || activeSmartCol || !returnTo.current || !overview.current) return;
+    const { key, top } = returnTo.current;
+    overview.current.scrollTop = top;
+    overview.current.querySelector<HTMLButtonElement>(`[data-collection="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+    returnTo.current = null;
+  }, [activeAlbum, activeSmartCol]);
+
+  const rememberCollection = (key: string) => {
+    returnTo.current = { key, top: overview.current?.scrollTop ?? 0 };
+  };
 
   useEffect(() => {
     setMoveTargetAlbumId('');
@@ -171,7 +185,7 @@ export function AlbumsView({
   if (activeSmartCol) {
     const selectedSet = new Set(selectedIds);
     return (
-      <div className="scroll-view photos-albums" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div className="scroll-view photos-albums album-detail" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <button
@@ -235,6 +249,7 @@ export function AlbumsView({
               <PhotoCard
                 key={item.id}
                 asset={item}
+                quickLook
                 selectable
                 checked={selectedSet.has(item.id)}
                 onToggleCheck={toggleSelect}
@@ -252,8 +267,8 @@ export function AlbumsView({
     const selectedSet = new Set(selectedIds);
     const existingSet = new Set(albumAssets.map((a) => a.id));
     return (
-      <div className="scroll-view photos-albums" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <div
+      <div className="scroll-view photos-albums album-detail" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div className="album-detail-header"
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -272,17 +287,17 @@ export function AlbumsView({
               }}
             >
               <ArrowLeft size={15} />
-              返回全部图集
+              相册
             </button>
             <div>
-              <div style={{ fontSize: 17, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <h1 className="album-detail-title">
                 <span>{activeAlbum.title}</span>
                 {activeAlbum.is_locked && (
                   <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 999, background: '#fffbeb', color: '#b45309' }}>
                     🔒 已锁定
                   </span>
                 )}
-              </div>
+              </h1>
               <div style={{ fontSize: 12, color: '#6e6e73', display: 'flex', gap: 8, alignItems: 'center', marginTop: 2 }}>
                 <span>{activeAlbum.theme_category || ALBUM_TYPE_LABELS[activeAlbum.album_type] || '事件主题'}</span>
                 <span>·</span>
@@ -351,6 +366,7 @@ export function AlbumsView({
             <div className="gf-zoom-box">
               <input
                 type="range"
+                aria-label="缩略图大小"
                 min={100}
                 max={220}
                 step={8}
@@ -531,9 +547,10 @@ export function AlbumsView({
           {albumAssets.map((item) => {
             const isCover = activeAlbum.cover_asset_id === item.id;
             return (
-              <div key={item.id} style={{ position: 'relative' }}>
+              <div key={item.id} className="album-photo-tile">
                 <PhotoCard
                   asset={item}
+                  quickLook
                   selectable
                   checked={selectedSet.has(item.id)}
                   onToggleCheck={toggleSelect}
@@ -541,6 +558,7 @@ export function AlbumsView({
                 />
                 <button
                   type="button"
+                  className="album-set-cover"
                   onClick={async (e) => {
                     e.stopPropagation();
                     await api.updateAlbum(activeAlbum.id, { cover_asset_id: item.id });
@@ -712,27 +730,16 @@ export function AlbumsView({
   const albumYears = facets?.years ?? [];
 
   return (
-    <div className="scroll-view photos-albums" style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
-      {/* 苹果相册风格：主题精选与智能回忆 */}
-      {/* 事件相册与文件夹图集筛选 */}
-      <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-          }}
-        >
+    <div className="scroll-view photos-albums album-overview" ref={overview}>
+      <section className="album-shelf" aria-label="我的相册">
+        <header className="album-page-heading">
           <div>
-            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>
-              我的相册 ({filteredAlbums.length})
-            </h2>
+            <h1>我的相册</h1>
+            <p>{filteredAlbums.length.toLocaleString('zh-CN')} 个相册</p>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <div className="date-segmented-bar">
+          <div className="album-page-actions">
+            <div className="photos-segments" aria-label="相册来源">
               {(
                 [
                   ['all', '全部来源'],
@@ -744,14 +751,21 @@ export function AlbumsView({
                 <button
                   key={val}
                   type="button"
-                  className={`date-seg-btn ${albumTypeFilter === val ? 'active' : ''}`}
+                  aria-pressed={albumTypeFilter === val}
                   onClick={() => setAlbumTypeFilter(val)}
                 >
                   {label}
                 </button>
               ))}
             </div>
+            <button type="button" className="btn library-label-tool" aria-expanded={filtersOpen}
+              onClick={() => setFiltersOpen(!filtersOpen)}><ListFilter size={16} />筛选
+              {(themeFilter !== 'all' || albumYearFilter !== 'all') && <span>·</span>}
+            </button>
 
+            <details className="album-tools">
+              <summary className="btn command-icon" aria-label="相册整理工具" title="相册整理工具"><Ellipsis size={18} /></summary>
+              <div className="command-menu" onClick={(event) => event.currentTarget.closest('details')?.removeAttribute('open')}>
             {onOpenOrganizeAlbum && (
               <button
                 type="button"
@@ -781,30 +795,19 @@ export function AlbumsView({
               <Sparkles size={15} />
               {reclustering ? '正在重聚类...' : '时空重聚类'}
             </button>
-            {reclusterSummary && (
-              <span
-                style={{
-                  fontSize: 12,
-                  color: '#047857',
-                  background: '#ecfdf5',
-                  border: '1px solid #a7f3d0',
-                  padding: '4px 10px',
-                  borderRadius: 999,
-                  fontWeight: 600,
-                }}
-              >
-                已聚合 {reclusterSummary.albums_created} 个事件图集 · 覆盖 {reclusterSummary.assets_grouped} 张照片
-              </span>
-            )}
-            <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
+              </div>
+            </details>
+            <button type="button" className="btn command-import" onClick={() => setCreating(true)}>
               <Plus size={15} />
-              新建精选集
+              新建相册
             </button>
           </div>
-        </div>
+        </header>
+        {reclusterSummary && <p className="album-recluster-status" role="status">
+          已聚合 {reclusterSummary.albums_created} 个事件图集 · 覆盖 {reclusterSummary.assets_grouped} 张照片
+        </p>}
 
-        {/* 图集主题分类栏 + 新增自定义主题 + 年份快捷筛选 */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        {filtersOpen && <div className="album-filters">
           <div className="date-ribbon">
             <span className="date-ribbon-label">图集主题</span>
             <button
@@ -901,7 +904,7 @@ export function AlbumsView({
               </button>
             </div>
           )}
-        </div>
+        </div>}
 
         {creating && (
           <div
@@ -970,146 +973,52 @@ export function AlbumsView({
         ) : (
           <div className="cards-grid">
             {filteredAlbums.map((album) => (
-              <div key={album.id} className="album-card" tabIndex={0} role="button" aria-label={album.title}
-                onClick={() => onSelectAlbum(album.id)} onKeyDown={(event) => {
-                  if (event.currentTarget === event.target && (event.key === 'Enter' || event.key === ' ')) {
-                    event.preventDefault();
-                    onSelectAlbum(album.id);
-                  }
-                }}>
-                <div style={{ position: 'relative' }}>
-                  {album.cover_asset_id ? (
-                    <img
-                      className="album-cover"
-                      src={buildThumbUrl(album.cover_asset_id)}
-                      alt={album.title}
-                    />
-                  ) : (
-                    <div
-                      className="album-cover"
-                      style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                    >
-                      <Images size={32} color="#94a3b8" />
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    title={album.is_locked ? '图集已锁定，只新增不删减；解锁后可删除' : '删除此图集（不删磁盘原图）'}
-                    onClick={async (e) => {
-                      e.stopPropagation();
-                      if (album.is_locked) {
-                        window.alert(`图集「${album.title}」已锁定（只新增不删减、不调整），请进入图集解锁后再删除。`);
-                        return;
-                      }
-                      if (!window.confirm(`确定要删除图集「${album.title}」吗？\n（仅删除图集索引，不会删除磁盘上的原始照片）`)) {
-                        return;
-                      }
-                      await api.deleteAlbum(album.id);
-                      await onRefreshLibrary();
-                    }}
-                    style={{
-                      position: 'absolute',
-                      top: 8,
-                      left: 8,
-                      width: 28,
-                      height: 28,
-                      borderRadius: 999,
-                      border: 'none',
-                      background: album.is_locked ? 'rgba(15, 23, 42, 0.45)' : 'rgba(220, 38, 38, 0.86)',
-                      color: '#fff',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      cursor: album.is_locked ? 'not-allowed' : 'pointer',
-                    }}
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                  <span
-                    style={{
-                      position: 'absolute',
-                      top: 8,
-                      right: 8,
-                      fontSize: 11,
-                      fontWeight: 700,
-                      padding: '2px 8px',
-                      borderRadius: 999,
-                      background: 'rgba(15, 23, 42, 0.68)',
-                      color: '#fff',
-                    }}
-                  >
-                    {album.asset_count} 张
+              <article key={album.id} className="album-card">
+                <button type="button" className="album-card-open" data-collection={'album-' + album.id}
+                  onClick={() => { rememberCollection('album-' + album.id); onSelectAlbum(album.id); }}>
+                  <span className="album-cover-frame">
+                    {album.cover_asset_id ? <img className="album-cover" src={buildThumbUrl(album.cover_asset_id)} alt=""
+                      loading="lazy" decoding="async" /> : <Images size={32} strokeWidth={1.5} aria-hidden="true" />}
                   </span>
-                </div>
-
-                <div className="album-body">
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <div style={{ fontWeight: 700, fontSize: 14, color: '#1d1d1f' }}>
-                      {album.is_locked ? '🔒 ' : ''}
-                      {album.title}
-                    </div>
-                    <span
-                      style={{
-                        fontSize: 10.5,
-                        padding: '2px 7px',
-                        borderRadius: 999,
-                        background: '#eef6ff',
-                        color: '#0071e3',
-                        fontWeight: 600,
-                        flexShrink: 0,
-                      }}
-                    >
-                      {album.theme_category || ALBUM_TYPE_LABELS[album.album_type] || '事件主题'}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 11.5, color: '#6e6e73', marginTop: 5, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    {album.start_at && (
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                        <Calendar size={11} />
-                        {formatShortDateZh(album.start_at)}
-                      </span>
-                    )}
-                    {album.location_summary && (
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-                        <MapPin size={11} />
-                        {album.location_summary}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
+                  <span className="album-body">
+                    <strong title={album.title}>{album.is_locked && <Lock size={13} aria-label="已锁定" />}{album.title}</strong>
+                    <small>{album.asset_count.toLocaleString('zh-CN')} 张照片
+                      {album.location_summary ? ` · ${album.location_summary}` : album.start_at ? ` · ${formatShortDateZh(album.start_at)}` : ''}
+                    </small>
+                  </span>
+                </button>
+                <button type="button" className="album-card-delete" aria-label={`删除相册 ${album.title}`}
+                  disabled={album.is_locked} title={album.is_locked ? '解锁后可删除相册' : '删除相册（保留原始照片）'}
+                  onClick={async () => {
+                    if (!window.confirm(`确定要删除图集「${album.title}」吗？\n（仅删除图集索引，不会删除磁盘上的原始照片）`)) return;
+                    await api.deleteAlbum(album.id);
+                    await onRefreshLibrary();
+                  }}><Trash2 size={15} /></button>
+              </article>
             ))}
           </div>
         )}
       </section>
 
       {smartCollections.length > 0 && (
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div>
-              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>精选回忆与智能主题</h2>
-              <div style={{ fontSize: 12.5, color: '#64748b', marginTop: 3 }}>
-                融合苹果相册精选集与夸克多维智能找图，自动聚合人像、旅行、自然风景与美食宠物主题
-              </div>
-            </div>
-          </div>
-
+        <section className="album-shelf" aria-label="智能精选">
+          <h2>智能精选</h2>
           <div className="smart-memories-grid">
             {smartCollections.map((col) => (
-              <div
+              <button type="button"
                 key={col.id}
-                className="smart-memory-card"
-                onClick={() => void openSmartCollection(col)}
+                className="smart-memory-card" data-collection={'smart-' + col.id}
+                onClick={() => { rememberCollection('smart-' + col.id); void openSmartCollection(col); }}
               >
                 {col.cover_asset_ids.length >= 2 ? (
                   <div className="smart-memory-collage">
-                    <img src={buildThumbUrl(col.cover_asset_ids[0])} alt={col.title} />
-                    <img src={buildThumbUrl(col.cover_asset_ids[1])} alt="" />
+                    <img src={buildThumbUrl(col.cover_asset_ids[0])} alt="" loading="lazy" />
+                    <img src={buildThumbUrl(col.cover_asset_ids[1])} alt="" loading="lazy" />
                   </div>
                 ) : col.cover_asset_ids.length === 1 ? (
                   <img
                     src={buildThumbUrl(col.cover_asset_ids[0])}
-                    alt={col.title}
+                    alt="" loading="lazy"
                     style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                   />
                 ) : null}
@@ -1132,7 +1041,7 @@ export function AlbumsView({
                   </div>
                   <div style={{ fontSize: 11.5, opacity: 0.9 }}>{col.subtitle}</div>
                 </div>
-              </div>
+              </button>
             ))}
           </div>
         </section>

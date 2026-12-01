@@ -827,7 +827,7 @@ def get_places_stats(request: Request) -> dict:
         city_rows = conn.execute(
             """
             SELECT
-                MAX(pd.country) AS country,
+                NULLIF(TRIM(pd.country), '') AS country_label,
                 MAX(pd.province) AS province,
                 COALESCE(NULLIF(pd.city, ''), NULLIF(pd.province, ''), '未解析定位') AS filter_city,
                 COUNT(*) AS asset_count,
@@ -837,17 +837,33 @@ def get_places_stats(request: Request) -> dict:
             FROM photo_details pd
             JOIN assets a ON a.id = pd.asset_id
             WHERE a.is_missing = 0 AND pd.latitude BETWEEN -90 AND 90 AND pd.longitude BETWEEN -180 AND 180
-            GROUP BY filter_city
-            ORDER BY asset_count DESC
+            GROUP BY country_label, filter_city
+            ORDER BY asset_count DESC, country_label, filter_city
+            """
+        ).fetchall()
+        country_rows = conn.execute(
+            """
+            SELECT TRIM(pd.country) AS country, COUNT(*) AS asset_count, MAX(a.id) AS cover_asset_id,
+                   MIN(pd.latitude) AS south, MAX(pd.latitude) AS north,
+                   MIN(pd.longitude) AS west, MAX(pd.longitude) AS east
+            FROM photo_details pd JOIN assets a ON a.id = pd.asset_id
+            WHERE a.is_missing = 0 AND pd.latitude BETWEEN -90 AND 90 AND pd.longitude BETWEEN -180 AND 180
+              AND NULLIF(TRIM(pd.country), '') IS NOT NULL
+            GROUP BY TRIM(pd.country) ORDER BY asset_count DESC, country
             """
         ).fetchall()
     return {
         "gps_total": gps_count_row["gps_total"] if gps_count_row else 0,
+        "countries": [
+            {"label": r["country"], "asset_count": r["asset_count"], "cover_asset_id": r["cover_asset_id"],
+             "bounds": {name: r[name] for name in ("south", "north", "west", "east")}}
+            for r in country_rows
+        ],
         "places": [
             {
                 "label": r["filter_city"],
                 "filter_city": r["filter_city"],
-                "country": r["country"],
+                "country": r["country_label"],
                 "province": r["province"],
                 "city": r["filter_city"],
                 "asset_count": r["asset_count"],
@@ -872,6 +888,7 @@ def get_places_map(
     west: float = Query(default=-180, ge=-180, le=180, allow_inf_nan=False),
     east: float = Query(default=180, ge=-180, le=180, allow_inf_nan=False),
     city: str | None = None,
+    country: str | None = None,
     q: str = "",
 ) -> dict:
     if south > north or west > east:
@@ -887,6 +904,7 @@ def get_places_map(
                 WHERE a.is_missing = 0 AND pd.latitude BETWEEN ? AND ?
                   AND pd.longitude BETWEEN ? AND ?
                   AND (? IS NULL OR COALESCE(NULLIF(pd.city, ''), NULLIF(pd.province, ''), '未解析定位') = ?)
+                  AND (? IS NULL OR TRIM(pd.country) = ?)
                   AND instr(lower(COALESCE(pd.city, '') || ' ' || COALESCE(pd.province, '') || ' ' || COALESCE(pd.country, '')), lower(?)) > 0
             ), ranked AS (
                 SELECT *, ROW_NUMBER() OVER (
@@ -898,7 +916,7 @@ def get_places_map(
                    CASE WHEN MIN(label) = MAX(label) THEN MIN(label) END AS label
             FROM ranked GROUP BY cell_row, cell_col ORDER BY count DESC, row, column LIMIT 300
             """,
-            (step, step, south, north, west, east, city, city, q.strip()),
+            (step, step, south, north, west, east, city, city, country, country, q.strip()),
         ).fetchall()
     return {"clusters": [dict(row) for row in rows]}
 
@@ -912,11 +930,12 @@ def get_place_photos(
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=60, ge=1, le=100),
     city: str | None = None,
+    country: str | None = None,
     q: str = "",
 ) -> dict:
     if row is not None and column is not None and step is not None:
         south, north, west, east = _place_cell_bounds(row, column, step)
-    elif row is None and column is None and step is None and city:
+    elif row is None and column is None and step is None and (city or country):
         south, north, west, east = -90, 91, -180, 181
     else:
         raise HTTPException(400, "请选择地点或地图区域")
@@ -929,11 +948,12 @@ def get_place_photos(
               AND pd.longitude >= ? AND pd.longitude < ?
               AND pd.latitude BETWEEN -90 AND 90 AND pd.longitude BETWEEN -180 AND 180
               AND (? IS NULL OR COALESCE(NULLIF(pd.city, ''), NULLIF(pd.province, ''), '未解析定位') = ?)
+              AND (? IS NULL OR TRIM(pd.country) = ?)
               AND instr(lower(COALESCE(pd.city, '') || ' ' || COALESCE(pd.province, '') || ' ' || COALESCE(pd.country, '')), lower(?)) > 0
             ORDER BY COALESCE(a.captured_at, a.file_mtime) DESC, a.created_at DESC, a.id DESC
             LIMIT ? OFFSET ?
             """,
-            (south, north, west, east, city, city, q.strip(), limit, offset),
+            (south, north, west, east, city, city, country, country, q.strip(), limit, offset),
         ).fetchall()
         _, items = query_assets_shared(conn, asset_ids_filter=[match["id"] for match in matches], limit=limit)
     return {"items": items, "total": matches[0]["total"] if matches else 0}

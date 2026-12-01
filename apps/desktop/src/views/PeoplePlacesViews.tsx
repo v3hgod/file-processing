@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { api, buildFaceThumbUrl, buildThumbUrl } from '../api/client';
 import { PhotoCard } from '../components/PhotoCard';
-import type { AlbumItem, AssetItem, PersonItem, PlaceStat, SimilarPersonPair } from '../types/api';
+import type { AlbumItem, AssetItem, CountryPlaceStat, PersonItem, PlaceStat, SimilarPersonPair } from '../types/api';
 
 interface PeopleViewProps {
   people: PersonItem[];
@@ -781,6 +781,7 @@ interface PlacesViewProps {
   gpsTotal: number;
   onOpenAsset: (asset: AssetItem, neighbors: AssetItem[]) => void;
   places: PlaceStat[];
+  countries?: CountryPlaceStat[];
   query?: string;
   onFilterByCity: (city: string) => void;
   onOpenRenameCity?: (city: string, count: number) => void;
@@ -790,27 +791,37 @@ function placeName(place: PlaceStat) {
   return place.filter_city || place.label;
 }
 
+function placeKey(place: PlaceStat) {
+  return JSON.stringify([place.country ?? '', placeName(place)]);
+}
+
 export function PlacesView({
-  gpsTotal, onOpenAsset, places, query = '', onFilterByCity, onOpenRenameCity,
+  gpsTotal, onOpenAsset, places, countries = [], query = '', onFilterByCity, onOpenRenameCity,
 }: PlacesViewProps) {
   const [mapMode, setMapMode] = useState(true);
-  const [mapCity, setMapCity] = useState('');
+  const [focus, setFocus] = useState<{ country: string; cityKey?: string }>();
   const search = query.trim().toLowerCase();
   const visible = places.filter((place) =>
     [place.label, place.filter_city, place.province, place.country].filter(Boolean).join(' ').toLowerCase().includes(search));
-  const selected = visible.find((place) => placeName(place) === mapCity) ?? (search && visible.length === 1 ? visible[0] : undefined);
-  const bounds = (selected ? [selected] : visible).reduce<PlaceStat['bounds']>((current, place) => {
+  const selected = visible.find((place) => placeKey(place) === focus?.cityKey) ?? (search && visible.length === 1 ? visible[0] : undefined);
+  const country = selected ? selected.country ?? '' : search ? '' : focus?.country ?? countries[0]?.label ?? '';
+  const countryStats = countries.find((item) => item.label === country);
+  const matchingPlaces = country && !search ? visible.filter((place) => place.country === country) : visible;
+  const bounds = (selected ? [selected] : matchingPlaces).reduce<PlaceStat['bounds']>((current, place) => {
     if (!place.bounds) return current;
     if (!current) return place.bounds;
     return { west: Math.min(current.west, place.bounds.west), east: Math.max(current.east, place.bounds.east),
       south: Math.min(current.south, place.bounds.south), north: Math.max(current.north, place.bounds.north) };
   }, undefined);
   const selectedCity = selected ? placeName(selected) : '';
+  const showWorld = !country && !selected && !search && focus?.country === '';
+  const isUniqueCity = (label: string) => places.filter((place) => placeName(place) === label).length === 1;
+  const selectCity = (place: PlaceStat) => setFocus({ country: place.country ?? '', cityKey: placeKey(place) });
 
   return (
     <section className="scroll-view places-view atlas-view" aria-label="地点足迹">
       <div className="atlas-heading">
-        <div><h1>照片地图</h1><p>{places.length.toLocaleString('zh-CN')} 个地点 · {gpsTotal.toLocaleString('zh-CN')} 张带位置的照片</p></div>
+        <div><h1>照片地图</h1><p>{gpsTotal.toLocaleString('zh-CN')} 张带位置的照片 · {places.length.toLocaleString('zh-CN')} 个地点</p></div>
         <div className="photos-segments" aria-label="地点视图">
           <button type="button" aria-pressed={mapMode} onClick={() => setMapMode(true)}>地图</button>
           <button type="button" aria-pressed={!mapMode} onClick={() => setMapMode(false)}>地点列表</button>
@@ -825,19 +836,30 @@ export function PlacesView({
         </div>
       ) : mapMode ? (
         <div className="atlas-workspace">
-          <PlacesMap key={selectedCity || search} city={selectedCity} search={search} bounds={bounds} onOpen={onOpenAsset} />
+          <PlacesMap key={JSON.stringify([country, selectedCity, search, showWorld])} city={selectedCity} country={country}
+            search={search} bounds={selected ? selected.bounds : countryStats?.bounds ?? bounds} startAtWorld={showWorld}
+            onWorld={() => setFocus({ country: '' })} onOpen={onOpenAsset} />
           <aside className="atlas-rail" aria-label="拍摄地点">
             <div className="atlas-rail-header">
-              <h2>地点</h2><small>{visible.length} 个</small>
+              <h2>拍摄地点</h2><small>{matchingPlaces.length} 个</small>
             </div>
+            {!search && countries.length > 0 && <label className="atlas-country-picker">
+              <span>国家或地区</span>
+              <select value={country} onChange={(event) => setFocus({ country: event.target.value })}>
+                <option value="">世界地图</option>
+                {countries.map((item) => <option key={item.label} value={item.label}>
+                  {item.label} · {item.asset_count.toLocaleString('zh-CN')} 张
+                </option>)}
+              </select>
+            </label>}
             <div className="atlas-rail-list">
-              <button type="button" className="atlas-place-link" aria-pressed={!selectedCity} onClick={() => setMapCity('')}>
-                <span className="atlas-place-symbol"><MapPin size={18} /></span>
-                <span><b>全部地点</b><small>{visible.reduce((sum, place) => sum + place.asset_count, 0).toLocaleString('zh-CN')} 张照片</small></span>
-              </button>
-              {visible.map((place) => (
-                <button type="button" className="atlas-place-link" key={placeName(place)} aria-pressed={selectedCity === placeName(place)}
-                  onClick={() => setMapCity(placeName(place))}>
+              {selectedCity && !search && <button type="button" className="atlas-place-link" onClick={() => setFocus({ country })}>
+                <span className="atlas-place-symbol"><ArrowLeft size={17} /></span>
+                <span><b>{country || '所有地点'}</b><small>返回地图概览</small></span>
+              </button>}
+              {matchingPlaces.map((place) => (
+                <button type="button" className="atlas-place-link" key={placeKey(place)} aria-pressed={Boolean(selected && placeKey(selected) === placeKey(place))}
+                  onClick={() => selectCity(place)}>
                   {place.cover_asset_id ? <img src={buildThumbUrl(place.cover_asset_id)} alt="" loading="lazy" />
                     : <span className="atlas-place-symbol"><MapPin size={17} /></span>}
                   <span><b>{placeName(place)}</b>
@@ -846,7 +868,7 @@ export function PlacesView({
                 </button>
               ))}
             </div>
-            {selected && <div className="atlas-rail-footer">
+            {selected && isUniqueCity(selectedCity) && <div className="atlas-rail-footer">
               <button type="button" className="btn" onClick={() => onFilterByCity(selectedCity)}>在图库查看</button>
               {onOpenRenameCity && <button type="button" className="btn" onClick={() => onOpenRenameCity(selectedCity, selected.asset_count)}>规则命名</button>}
             </div>}
@@ -854,15 +876,15 @@ export function PlacesView({
         </div>
       ) : (
         <div className="atlas-place-gallery">
-          {visible.map((place) => <article key={placeName(place)}>
-            <button type="button" className="atlas-location-card" onClick={() => onFilterByCity(placeName(place))}>
+          {visible.map((place) => <article key={placeKey(place)}>
+            <button type="button" className="atlas-location-card" onClick={() => { selectCity(place); setMapMode(true); }}>
               {place.cover_asset_id ? <img src={buildThumbUrl(place.cover_asset_id)} alt="" loading="lazy" />
                 : <span className="atlas-place-symbol"><MapPin size={20} /></span>}
-              <span><strong>{placeName(place)}</strong><small>{place.asset_count} 张照片</small></span>
+              <span><strong>{placeName(place)}</strong><small>{place.country && place.country + ' · '}{place.asset_count} 张</small></span>
             </button>
             <footer>
-              <button type="button" className="btn" onClick={() => { setMapCity(placeName(place)); setMapMode(true); }}>在地图查看</button>
-              {onOpenRenameCity && <button type="button" className="btn" onClick={() => onOpenRenameCity(placeName(place), place.asset_count)}>规则命名</button>}
+              {isUniqueCity(placeName(place)) && <button type="button" className="btn" onClick={() => onFilterByCity(placeName(place))}>在图库查看</button>}
+              {onOpenRenameCity && isUniqueCity(placeName(place)) && <button type="button" className="btn" onClick={() => onOpenRenameCity(placeName(place), place.asset_count)}>规则命名</button>}
             </footer>
           </article>)}
         </div>

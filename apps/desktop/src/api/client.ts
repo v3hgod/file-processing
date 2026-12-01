@@ -11,7 +11,7 @@ import type {
   KnowledgeGraphResponse,
   MediaSource,
   PersonItem,
-  PlaceStat,
+  PlacesStats,
   PlaceCluster,
   OcrResult,
   LibraryScale,
@@ -412,7 +412,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(cfg),
     }),
-  getPlacesStats: () => apiFetch<{ gps_total: number; places: PlaceStat[] }>('/api/places/stats'),
+  getPlacesStats: () => apiFetch<PlacesStats>('/api/places/stats'),
   getPlaceClusters: (query: URLSearchParams, signal: AbortSignal) =>
     apiFetch<{ clusters: PlaceCluster[] }>(`/api/places/map?${query}`, { signal }),
   getPlacePhotos: (query: URLSearchParams, signal: AbortSignal) =>

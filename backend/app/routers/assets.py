@@ -232,13 +232,18 @@ def query_assets_shared(
                         ORDER BY sort_time DESC, created_at DESC, id DESC) AS position
                 FROM matching
             )
-            SELECT period, asset_count, id AS cover_id, COUNT(*) OVER () AS total
-            FROM ranked WHERE position = 1 ORDER BY period DESC LIMIT ? OFFSET ?
+            SELECT period, MAX(asset_count) AS asset_count,
+                   MAX(CASE WHEN position = 1 THEN id END) AS cover_id,
+                   MAX(CASE WHEN position = 2 THEN id END) AS second_id,
+                   MAX(CASE WHEN position = 3 THEN id END) AS third_id,
+                   COUNT(*) OVER () AS total
+            FROM ranked WHERE position <= 3 GROUP BY period ORDER BY period DESC LIMIT ? OFFSET ?
             """,
             [*params, period_length, period_length, period_length, limit, offset],
         ).fetchall()
         return (results[0]["total"] if results else 0), [
-            {"key": row["period"], "label": row["period"], "count": row["asset_count"], "cover_id": row["cover_id"]}
+            {"key": row["period"], "label": row["period"], "count": row["asset_count"], "cover_id": row["cover_id"],
+             "cover_ids": [row[name] for name in ("cover_id", "second_id", "third_id") if row[name] is not None]}
             for row in results
         ]
 

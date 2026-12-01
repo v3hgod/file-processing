@@ -12,8 +12,11 @@ type Pin = PlaceCluster & { step: number };
 interface Drawer { label: string; pin?: Pin; count?: number }
 interface Props {
   city: string;
+  country: string;
   search: string;
   bounds?: PlaceBounds;
+  startAtWorld: boolean;
+  onWorld: () => void;
   onOpen: (asset: AssetItem, neighbors: AssetItem[]) => void;
 }
 
@@ -35,7 +38,7 @@ function mapScale(size: MapSize, camera: MapCamera) {
   return { pixels: value / kmPerPixel, label: value >= 1 ? value + ' km' : Math.round(value * 1000) + ' m' };
 }
 
-export function PlacesMap({ city, search, bounds, onOpen }: Props) {
+export function PlacesMap({ city, country, search, bounds, startAtWorld, onWorld, onOpen }: Props) {
   const surface = useRef<HTMLDivElement>(null);
   const initialFit = useRef(false);
   const drag = useRef<{ x: number; y: number; camera: MapCamera } | null>(null);
@@ -57,12 +60,12 @@ export function PlacesMap({ city, search, bounds, onOpen }: Props) {
       setSize(next);
       if (!initialFit.current && next.width && next.height) {
         initialFit.current = true;
-        setCamera(fitMapBounds(next, bounds));
+        setCamera(startAtWorld ? world : fitMapBounds(next, bounds, city ? 32 : 13));
       }
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [bounds]);
+  }, [bounds, city, startAtWorld]);
 
   useEffect(() => {
     const element = surface.current;
@@ -81,7 +84,7 @@ export function PlacesMap({ city, search, bounds, onOpen }: Props) {
     const ratio = mapPixelsPerDegree(size, camera);
     if (!ratio) return;
     const controller = new AbortController();
-    const step = Math.max(0.025, Math.min(90, 85 / ratio));
+    const step = Math.max(0.025, Math.min(90, 103 / ratio));
     const lower = (value: number, min: number) => Math.max(min, Math.floor(value / step) * step);
     const upper = (value: number, max: number) => Math.min(max, Math.ceil(value / step) * step);
     const query = new URLSearchParams({
@@ -92,6 +95,7 @@ export function PlacesMap({ city, search, bounds, onOpen }: Props) {
       north: String(upper(camera.latitude + size.height / 2 / ratio, 90)),
     });
     if (city) query.set('city', city);
+    if (country) query.set('country', country);
     if (search && !city) query.set('q', search);
     const timer = setTimeout(() => {
       void api.getPlaceClusters(query, controller.signal).then(({ clusters: next }) => {
@@ -103,7 +107,7 @@ export function PlacesMap({ city, search, bounds, onOpen }: Props) {
       });
     }, 100);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [camera, size, city, search]);
+  }, [camera, size, city, country, search]);
 
   useEffect(() => {
     if (!drawer) return;
@@ -117,6 +121,7 @@ export function PlacesMap({ city, search, bounds, onOpen }: Props) {
       query.set('step', String(drawer.pin.step));
     }
     if (city) query.set('city', city);
+    if (country) query.set('country', country);
     if (search && !city) query.set('q', search);
     void api.getPlacePhotos(query, controller.signal).then((response) => {
       if (controller.signal.aborted) return;
@@ -127,19 +132,19 @@ export function PlacesMap({ city, search, bounds, onOpen }: Props) {
       if (!controller.signal.aborted) setDrawerStatus('照片读取失败，请重新选择地点。');
     });
     return () => controller.abort();
-  }, [drawer, page, city, search]);
+  }, [drawer, page, city, country, search]);
 
   const openPin = (pin: Pin) => {
     setTotal(pin.count);
     setPage(0);
     setDrawer({ pin, label: pin.label || city || '这一带的照片', count: pin.count });
   };
-  const locate = () => setCamera(fitMapBounds(size, bounds));
+  const locate = () => setCamera(fitMapBounds(size, bounds, city ? 32 : 13));
   const scale = size.width && size.height ? mapScale(size, camera) : null;
 
   return (
-    <div className="photo-map-stack">
-      <div className="places-map atlas-map" ref={surface} tabIndex={0} aria-label="照片地点地图"
+    <div className="photo-map-stack" data-drawer={Boolean(drawer)}>
+      <div className="places-map atlas-map" ref={surface} tabIndex={0} aria-label="照片地点地图" data-country={country}
         onKeyDown={(event) => {
           if (event.currentTarget !== event.target) return;
           const movement: Record<string, [number, number]> = {
@@ -159,7 +164,7 @@ export function PlacesMap({ city, search, bounds, onOpen }: Props) {
           }
         }}
         onPointerDown={(event) => {
-          if (event.button !== 0 || (event.target as HTMLElement).closest('button, a')) return;
+          if (event.button !== 0 || (event.target as HTMLElement).closest('button, a, select')) return;
           event.currentTarget.setPointerCapture(event.pointerId);
           drag.current = { x: event.clientX, y: event.clientY, camera };
         }}
@@ -181,19 +186,23 @@ export function PlacesMap({ city, search, bounds, onOpen }: Props) {
           const active = Boolean(chosen && chosen.step === pin.step && chosen.row === pin.row && chosen.column === pin.column);
           return <button type="button" className="place-pin atlas-pin" key={pin.row + '/' + pin.column}
             aria-label={(pin.label || '所选区域') + ' · ' + pin.count + ' 张照片'}
-            aria-pressed={active} style={{ left: x, top: y }} onClick={() => openPin(pin)}>
+            aria-pressed={active} style={{ left: x, top: y }} onClick={() => openPin(pin)}
+            onDoubleClick={() => setCamera((old) => clampCamera({ longitude: pin.longitude,
+              latitude: pin.latitude, zoom: old.zoom * 1.9 }))}>
             <img src={buildThumbUrl(pin.cover_id)} alt="" loading="lazy" />
-            <span>{pin.count}</span>
+            <span>{pin.count.toLocaleString('zh-CN')}</span>
             {pin.label && (camera.zoom >= 2 || active) && <small>{pin.label}</small>}
           </button>;
         })}
+        {!city && country && <div className="atlas-region"><MapPin size={14} />{country}</div>}
         <div className="places-map-controls atlas-controls">
           <button type="button" className="btn command-icon" aria-label="放大地图" title="放大地图"
             disabled={camera.zoom >= 256} onClick={() => setCamera((old) => zoomAt(size, old, 1.6))}><Plus size={17} /></button>
           <button type="button" className="btn command-icon" aria-label="缩小地图" title="缩小地图"
             disabled={camera.zoom <= 1} onClick={() => setCamera((old) => zoomAt(size, old, 0.625))}><Minus size={17} /></button>
           <button type="button" className="btn command-icon" aria-label="定位到照片" title="定位到照片" onClick={locate}><LocateFixed size={17} /></button>
-          <button type="button" className="btn command-icon" aria-label="世界地图" title="世界地图" onClick={() => setCamera(world)}><Maximize size={16} /></button>
+          <button type="button" className="btn command-icon" aria-label="世界地图" title="世界地图"
+            onClick={() => { setCamera(world); setDrawer(null); onWorld(); }}><Maximize size={16} /></button>
         </div>
         {scale && <div className="atlas-scale" aria-label={'地图比例尺 ' + scale.label}>
           <span style={{ width: scale.pixels }} />{scale.label}

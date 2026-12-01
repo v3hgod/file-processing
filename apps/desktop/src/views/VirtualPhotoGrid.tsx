@@ -1,10 +1,11 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
+import { ChevronRight } from 'lucide-react';
 import { PhotoCard } from '../components/PhotoCard';
 import type { AssetItem, TimelineGroup } from '../types/api';
 
 const GAP = 7;
-const HEADER = 43;
+const HEADER = 59;
 const GROUP_GAP = 24;
 const OVERSCAN = 440;
 
@@ -120,10 +121,11 @@ export function VirtualPhotoGrid({
             style={{ top, height: bottom - top }}>
             {showHeadings && (
               <h3 className="timeline-group-title library-sticky-date">
-                <button type="button" className="timeline-date-badge" onClick={() => onOpenGroup?.(group.year_month)}>
-                  {group.label}
+                <button type="button" className="timeline-date-badge" disabled={!/^\d{4}-\d{2}-\d{2}$/.test(group.year_month)}
+                  onClick={() => onOpenGroup?.(group.year_month)}>
+                  {group.label}<ChevronRight size={14} aria-hidden="true" />
                 </button>
-                <span className="pill-count">{group.count} 张</span>
+                <span>{group.count.toLocaleString('zh-CN')} 张</span>
               </h3>
             )}
             {Array.from({ length: Math.max(0, last - first) }, (_, i) => {

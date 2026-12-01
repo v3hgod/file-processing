@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, initApiConnection, subscribeEvents } from './api/client';
 import { AiConfigModal } from './components/AiConfigModal';
 import { DonateModal } from './components/DonateModal';
@@ -21,7 +21,7 @@ import type {
   GalleryFilterState,
   MediaSource,
   PersonItem,
-  PlaceStat,
+  PlacesStats,
   ScanStatus,
   SystemOverview,
   TagDefinition,
@@ -164,7 +164,7 @@ export function App() {
   const [people, setPeople] = useState<PersonItem[]>([]);
   const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
   const [personAssets, setPersonAssets] = useState<AssetItem[]>([]);
-  const [placesStats, setPlacesStats] = useState<{ gps_total: number; places: PlaceStat[] }>({
+  const [placesStats, setPlacesStats] = useState<PlacesStats>({
     gps_total: 0,
     places: [],
   });
@@ -208,22 +208,26 @@ export function App() {
   const [previewLaunch, setPreviewLaunch] = useState<{ assetId: string; origin?: PhotoOrigin } | null>(null);
   const [previewInfo, setPreviewInfo] = useState(false);
   const [previewSequence, setPreviewSequence] = useState<AssetItem[]>([]);
-  const focusBeforePreview = useRef<HTMLElement | null>(null);
+  const focusBeforePreview = useRef<{ element: HTMLElement; assetId: string } | null>(null);
+  useLayoutEffect(() => {
+    const previous = focusBeforePreview.current;
+    if (activeAsset || !previous) return;
+    focusBeforePreview.current = null;
+    const target = previous.element.isConnected && previous.element !== document.body
+      ? previous.element
+      : document.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(previous.assetId)}"]`);
+    target?.focus({ preventScroll: true });
+  }, [activeAsset]);
   const closePhoto = useCallback(() => {
     setActiveAsset(null);
     setPreviewLaunch(null);
     setPreviewInfo(false);
     setPreviewSequence([]);
-    const previous = focusBeforePreview.current;
-    focusBeforePreview.current = null;
-    requestAnimationFrame(() => {
-      if (previous?.isConnected) previous.focus({ preventScroll: true });
-    });
   }, []);
   const openPhoto = useCallback((asset: AssetItem | null) => {
     if (!asset) return closePhoto();
     if (!focusBeforePreview.current && document.activeElement instanceof HTMLElement) {
-      focusBeforePreview.current = document.activeElement;
+      focusBeforePreview.current = { element: document.activeElement, assetId: asset.id };
     }
     setPreviewLaunch({ assetId: asset.id, origin: findPhotoOrigin(asset.id) });
     setActiveAsset(asset);
@@ -912,6 +916,7 @@ export function App() {
               onOpenAsset={(asset, neighbors) => { setPreviewSequence(neighbors); openPhoto(asset); }}
               gpsTotal={placesStats.gps_total}
               places={placesStats.places}
+              countries={placesStats.countries}
               query={query}
               onFilterByCity={(city) => {
                 setLibraryFilter({ ...EMPTY_GALLERY_FILTER, cities: [city] });

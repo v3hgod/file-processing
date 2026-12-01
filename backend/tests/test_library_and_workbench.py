@@ -55,6 +55,7 @@ def test_shared_gallery_search_map_and_burst_album(tmp_path: Path, monkeypatch) 
         assert years["summaries"][0]["cover_id"] == "burst-b"
         months = client.get("/api/timeline", params={"granularity": "month", "summary": "true", "year": "2026"}).json()
         assert [s["key"] for s in months["summaries"]] == ["2026-10", "2026-04"]
+        assert [s["cover_ids"] for s in months["summaries"]] == [["burst-b", "burst-a"], ["cat"]]
         day = client.get("/api/timeline", params={"granularity": "all", "day": "2026-10-05"}).json()
         assert [item["id"] for item in day["groups"][0]["items"]] == ["burst-b", "burst-a"]
         assert client.post("/api/search", json={"query": "杭州 西湖"}).json()["total"] == 2
@@ -92,6 +93,32 @@ def test_shared_gallery_search_map_and_burst_album(tmp_path: Path, monkeypatch) 
         album = next(album for album in albums if album["id"] == created["album_id"])
         assert (album["cover_asset_id"], album["asset_count"]) == ("burst-a", 2)
         assert client.get("/api/assets", params={"album_id": created["album_id"]}).json()["total"] == 2
+
+
+def test_place_countries_are_ranked_and_same_named_cities_stay_separate(tmp_path: Path) -> None:
+    settings = Settings(data_dir=tmp_path / "data")
+    with TestClient(create_app(custom_settings=settings)) as client:
+        with get_db_connection(settings.db_path) as conn, conn:
+            conn.execute("INSERT INTO media_sources(id,path,label) VALUES ('first', ?, '照片')", (str(tmp_path),))
+            for asset_id, country, city, latitude, longitude in (
+                ("ca-1", " 加拿大 ", "伦敦", 42.98, -81.24),
+                ("ca-2", "加拿大", "多伦多", 43.66, -79.38),
+                ("uk-1", "英国", "伦敦", 51.51, -0.12),
+                ("unknown", None, "未解析定位", 0.1, 0.1),
+            ):
+                add_photo(conn, tmp_path, asset_id, "first", "2026-07-12T14:00:00", city, latitude, longitude, None, None)
+                conn.execute("UPDATE photo_details SET country = ? WHERE asset_id = ?", (country, asset_id))
+
+        stats = client.get("/api/places/stats").json()
+        assert stats["gps_total"] == 4
+        assert [(country["label"], country["asset_count"]) for country in stats["countries"]] == [("加拿大", 2), ("英国", 1)]
+        assert stats["countries"][0]["bounds"] == {"south": 42.98, "north": 43.66, "west": -81.24, "east": -79.38}
+        assert {place["country"] for place in stats["places"] if place["city"] == "伦敦"} == {"加拿大", "英国"}
+        assert client.get("/api/places/map", params={"country": "英国"}).json()["clusters"][0]["cover_id"] == "uk-1"
+        photos = client.get("/api/places/map/photos", params={"country": "加拿大"}).json()
+        assert {item["id"] for item in photos["items"]} == {"ca-1", "ca-2"}
+        london = client.get("/api/places/map/photos", params={"country": "加拿大", "city": "伦敦"}).json()
+        assert [item["id"] for item in london["items"]] == ["ca-1"]
 
 
 def test_vlm_requires_authorization_for_remote_photo_transfer(tmp_path: Path, monkeypatch) -> None:

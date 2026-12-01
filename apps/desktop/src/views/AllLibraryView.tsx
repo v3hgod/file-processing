@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   ArrowLeft,
   ChevronDown,
+  ChevronRight,
   FolderPlus,
   ListFilter,
   Maximize,
@@ -34,6 +35,12 @@ import type {
 } from '../types/api';
 
 const PAGE_SIZE = 240;
+
+function formatLibraryDate(value: string) {
+  const [year, month, day] = value.split('-');
+  if (!/^\d{4}$/.test(year)) return '未知日期';
+  return `${year}年${month ? `${Number(month)}月` : ''}${day ? `${Number(day)}日` : ''}`;
+}
 
 function mergeTimelineGroups(prev: TimelineGroup[], incoming: TimelineGroup[]): TimelineGroup[] {
   if (incoming.length === 0) return prev;
@@ -377,6 +384,15 @@ export function AllLibraryView({
     + Number(filter.mediaKind !== 'all') + filter.personIds.length + filter.cities.length + filter.themes.length
     + (filter.tags?.length ?? 0) + Number(scopeTab !== 'all');
   const periodLabel = [filter.day, filter.yearMonth, filter.year].find((value) => value && value !== 'all');
+  const monthSections = new Map<string, LibrarySummary[]>();
+  if (granularity === 'month') {
+    for (const period of summaries) {
+      const year = period.key?.slice(0, 4) || '';
+      const section = monthSections.get(year);
+      if (section) section.push(period);
+      else monthSections.set(year, [period]);
+    }
+  }
   const zoom = (delta: number) => setThumbSize((size) => Math.max(88, Math.min(256, size + delta)));
 
   return (
@@ -388,7 +404,9 @@ export function AllLibraryView({
               <ArrowLeft size={17} />
             </button>}
             <div className="library-toolbar-caption">
-              <strong>{periodLabel || (query.trim() ? '搜索结果' : isSummary ? '按时间浏览' : '所有照片')}</strong>
+              <strong>{periodLabel ? formatLibraryDate(periodLabel) : query.trim() ? '搜索结果'
+                : granularity === 'year' ? '按年浏览' : granularity === 'month' ? '按月浏览'
+                  : granularity === 'day' ? '按日浏览' : '所有照片'}</strong>
               <small>{total.toLocaleString('zh-CN')} {isSummary ? '个时段' : '张照片'}</small>
             </div>
           </div>
@@ -469,7 +487,7 @@ export function AllLibraryView({
 
         </div>}
       </div>
-      <div ref={scrollRootRef} className="scroll-view library-scroll">
+      <div ref={scrollRootRef} className="scroll-view library-scroll" data-time-scale={granularity}>
 
       {notice && (
         <div
@@ -727,18 +745,34 @@ export function AllLibraryView({
         </div>
       ) : (
         <>
-          {isSummary ? (
-            <div className="library-period-grid" data-scale={granularity}>
-              {summaries.map((period) => (
-                <button type="button" className="library-period" key={period.key}
-                  onClick={() => drill(period.key, granularity)}>
-                  <img src={buildThumbUrl(period.cover_id)} alt="" loading="lazy" decoding="async" />
-                  <span>
-                    <b>{granularity === 'year' ? period.key + ' 年' : Number(period.key.slice(5, 7)) + ' 月'}</b>
-                    <small>{granularity === 'month' ? period.key.slice(0, 4) + ' 年 · ' : ''}{period.count} 张照片</small>
-                  </span>
-                </button>
-              ))}
+          {granularity === 'year' ? (
+            <div className="library-period-grid" data-scale="year">
+              {summaries.map((period) => <button type="button" className="library-period library-year-cover" key={period.key}
+                disabled={!/^\d{4}$/.test(period.key)} onClick={() => drill(period.key, 'year')}>
+                <img src={buildThumbUrl(period.cover_id)} alt="" loading="lazy" decoding="async" />
+                <span><b>{formatLibraryDate(period.key ?? '')}</b><small>{period.count.toLocaleString('zh-CN')} 张照片</small></span>
+              </button>)}
+            </div>
+          ) : granularity === 'month' ? (
+            <div className="library-month-sections">
+              {[...monthSections].map(([year, periods]) => <section className="library-month-section" key={year}>
+                {periodLabel !== year && <h2>{formatLibraryDate(year)}</h2>}
+                <div className="library-period-grid" data-scale="month">
+                  {periods.map((period) => {
+                    const covers = period.cover_ids?.length ? period.cover_ids : [period.cover_id];
+                    const title = formatLibraryDate(period.key ?? '');
+                    return <button type="button" className="library-period library-month-cover" key={period.key}
+                      aria-label={`${title}，${period.count} 张照片`} disabled={!/^\d{4}-\d{2}$/.test(period.key)}
+                      onClick={() => drill(period.key, 'month')}>
+                      <span className="library-month-images" data-count={covers.length}>
+                        {covers.map((id) => <img key={id} src={buildThumbUrl(id)} alt="" loading="lazy" decoding="async" />)}
+                      </span>
+                      <span className="library-month-caption"><b>{title.slice(5) || title}</b>
+                        <small>{period.count.toLocaleString('zh-CN')} 张照片</small><ChevronRight size={15} /></span>
+                    </button>;
+                  })}
+                </div>
+              </section>)}
             </div>
           ) : (
             <VirtualPhotoGrid
@@ -790,7 +824,7 @@ export function AllLibraryView({
                   一次性加载全部剩余 ({total - loadedCount})
                 </button>
               </>
-            ) : (
+            ) : !isSummary && (
               <span>已加载全部 {total} 项</span>
             )}
           </div>

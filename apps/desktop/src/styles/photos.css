@@ -129,16 +129,46 @@
 .library-scroll .photo-card:hover .photo-badge-top:not(.photo-badge-junk), .library-scroll .photo-card:focus-visible .photo-badge-top:not(.photo-badge-junk) { opacity: 1; }
 .library-scroll .photo-card.checked { outline: 3px solid var(--photo-teal); outline-offset: -3px; }
 .library-scroll .photo-card:focus { outline: 2px solid var(--photo-teal); outline-offset: 1px; z-index: 2; }
-.library-sticky-date { height: 38px; position: sticky; z-index: 3; top: 0; margin: 0; padding: 3px 7px; background: #f8f7f3f2; backdrop-filter: blur(8px); border-bottom: 1px solid #e7e7dc; }
-.library-sticky-date .timeline-date-badge { border: none; background: transparent; color: var(--photo-ink); padding: 4px 0; font-weight: 700; cursor: pointer; }
-.library-period-grid { grid-template-columns: repeat(auto-fill, minmax(min(195px, 100%), 1fr)); gap: 13px; }
-.library-period-grid[data-scale="year"] { grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr)); }
-.library-period { aspect-ratio: 1.45; border-radius: 10px; }
-.library-period[data-period], .library-period img { transition: filter 0.2s ease; }
-.library-period:hover img { filter: brightness(0.84); }
-.library-period > span { flex-direction: column; align-items: flex-start; gap: 3px; padding: 44px 14px 14px; }
-.library-period b { font-size: clamp(20px, 3vw, 30px); letter-spacing: -0.025em; }
-.library-period small { font-size: 12px; }
+.library-scroll[data-time-scale="year"], .library-scroll[data-time-scale="month"] { padding-top: 22px; }
+.library-sticky-date {
+  position: sticky; z-index: 3; top: 0; height: 55px; margin: 0; padding: 0 4px;
+  display: flex; align-items: center; gap: 11px; background: #f8f7f3ee; backdrop-filter: blur(14px);
+  color: var(--photo-muted); font-size: 12px; font-weight: 500;
+}
+.library-sticky-date .timeline-date-badge {
+  display: flex; gap: 7px; align-items: center; border: 0; background: transparent; color: var(--photo-ink);
+  padding: 5px 0; font-size: clamp(16px, 2vw, 22px); font-weight: 700; cursor: pointer;
+}
+.library-sticky-date .timeline-date-badge svg { color: var(--photo-teal); }
+.library-period-grid { grid-template-columns: repeat(auto-fill, minmax(min(244px, 100%), 1fr)); gap: 21px; }
+.library-period-grid[data-scale="year"] { grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); }
+.library-period img { transition: filter 0.2s ease; }
+.library-period:hover img { filter: brightness(0.9); }
+.library-period:focus-visible { outline: 2px solid var(--photo-teal); outline-offset: 3px; }
+.library-year-cover { aspect-ratio: 1.62; border-radius: 12px; background: #4a5653; }
+.library-year-cover > span {
+  flex-direction: column; align-items: flex-start; gap: 3px; padding: 56px 20px 17px;
+  background: linear-gradient(180deg, transparent, #13201dda);
+}
+.library-year-cover b { font-size: clamp(26px, 3.8vw, 40px); line-height: 1.1; letter-spacing: -0.045em; }
+.library-year-cover small { font-size: 13px; }
+.library-month-sections { display: grid; gap: 30px; }
+.library-month-section { display: grid; gap: 12px; }
+.library-month-section h2, .album-shelf h2 { margin: 0; color: var(--photo-ink); font-size: 21px; letter-spacing: -0.025em; }
+.library-month-cover { display: grid; min-height: 0; gap: 0; border-radius: 10px; background: #fdfdf9; color: var(--photo-ink); }
+.library-month-cover .library-month-images {
+  padding: 0; display: grid; gap: 3px; height: clamp(138px, 15vw, 225px);
+  grid-template: 1fr 1fr / 2fr 1fr; align-items: stretch; background: #e4e9de;
+}
+.library-month-cover .library-month-images[data-count="1"] { grid-template: 1fr / 1fr; }
+.library-month-cover .library-month-images[data-count="2"] { grid-template-rows: 1fr; }
+.library-month-cover .library-month-images img { position: static; min-width: 0; min-height: 0; }
+.library-month-cover .library-month-images[data-count="3"] img:first-child { grid-row: 1 / span 2; }
+.library-month-cover .library-month-caption { gap: 8px; align-items: center; padding: 11px 12px; background: transparent; }
+.library-month-caption b { font-size: 16px; white-space: nowrap; }
+.library-month-caption small { color: var(--photo-muted); font-size: 11px; margin-left: auto; }
+.library-month-caption svg { color: var(--photo-teal); flex: none; }
+.library-period:disabled { cursor: default; }
 .library-empty {
   display: grid; justify-items: center; justify-content: center; align-content: center; text-align: center; min-height: 300px;
   gap: 12px; color: var(--photo-muted); padding: 22px; border-radius: 16px;
@@ -149,11 +179,51 @@
 .library-empty p { margin: 0; font-size: 13px; }
 .library-selection { position: sticky; top: 0; z-index: 5; margin-bottom: 10px; box-shadow: 0 3px 12px #14201611; }
 
-.photos-albums .cards-grid { grid-template-columns: repeat(auto-fill, minmax(min(195px, 100%), 1fr)); gap: 14px; }
-.photos-albums .album-card { background: #fefefa; border-radius: 10px; border-color: var(--photo-line); box-shadow: none; }
-.photos-albums .album-card:hover { border-color: #accabd; box-shadow: 0 3px 10px #17382a10; }
-.photos-albums .album-body { padding: 10px 11px 12px; }
-.photos-albums .smart-memory-card { border-radius: 11px; }
+.photos-albums.album-overview { display: flex; flex-direction: column; gap: 34px; padding: 23px 26px 35px; }
+.album-shelf { display: grid; gap: 16px; }
+.album-page-heading, .album-page-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.album-page-heading { justify-content: space-between; gap: 14px; }
+.album-page-heading h1, .album-detail-title { margin: 0; color: var(--photo-ink); font-size: 27px; letter-spacing: -0.035em; }
+.album-page-heading p { margin: 3px 0 0; color: var(--photo-muted); font-size: 12px; }
+.album-tools { position: relative; z-index: 7; }
+.album-tools summary { cursor: pointer; list-style: none; }
+.album-tools summary::-webkit-details-marker { display: none; }
+.album-tools[open] summary { background: var(--photo-tint); }
+.album-recluster-status { margin: 0; color: var(--photo-teal); font-size: 12px; }
+.album-filters { display: grid; gap: 8px; }
+.album-filters .date-ribbon { background: #fdfdf9; border-color: var(--photo-line); }
+.photos-albums .cards-grid { grid-template-columns: repeat(auto-fill, minmax(min(165px, 100%), 1fr)); gap: 22px 17px; }
+.photos-albums .album-card { position: relative; overflow: visible; background: transparent; border: 0; box-shadow: none; }
+.photos-albums .album-card:hover { box-shadow: none; transform: none; }
+.album-card-open { display: block; width: 100%; padding: 0; border: 0; background: none; color: var(--photo-ink); text-align: left; cursor: pointer; }
+.album-cover-frame {
+  display: grid; place-items: center; overflow: hidden; aspect-ratio: 1; border-radius: 13px;
+  background: #e4ebe2; color: var(--photo-teal); box-shadow: 0 2px 4px #223c3320;
+}
+.album-cover-frame .album-cover { height: 100%; }
+.album-card-open:hover .album-cover-frame { box-shadow: 0 4px 12px #223c3335; }
+.photos-albums .album-body { display: grid; padding: 9px 1px 0; gap: 3px; }
+.album-body strong, .album-body small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.album-body strong svg { margin-right: 5px; vertical-align: -2px; color: var(--photo-teal); }
+.album-body small { color: var(--photo-muted); font-size: 11px; }
+.album-card-delete {
+  display: grid; place-items: center; position: absolute; top: 8px; right: 8px; width: 31px; height: 31px;
+  border: 0; border-radius: 8px; background: #fdfdf7f5; color: #7c2929; cursor: pointer; opacity: 0;
+}
+.album-card:hover .album-card-delete, .album-card:focus-within .album-card-delete { opacity: 1; }
+.album-card-delete:disabled { display: none; }
+.album-card-open:focus-visible, .smart-memory-card:focus-visible { outline: 2px solid var(--photo-teal); outline-offset: 4px; border-radius: 13px; }
+.photos-albums .smart-memory-card { padding: 0; border: 0; border-radius: 13px; text-align: left; }
+.album-detail-header { border-bottom: 1px solid var(--photo-line); padding-bottom: 11px; }
+.album-detail-title { display: flex; align-items: center; gap: 8px; }
+.album-detail .photo-grid { gap: 6px; }
+.album-detail .photo-card { border: 0; border-radius: 5px; box-shadow: none; cursor: zoom-in; }
+.album-detail .photo-card:hover { transform: none; }
+.album-detail .photo-card:focus { outline: 2px solid var(--photo-teal); outline-offset: 1px; }
+.album-detail .photo-card:not(:hover, :focus-within) .photo-card-overlay { opacity: 0; }
+.album-photo-tile { position: relative; }
+.album-set-cover { opacity: 0; }
+.album-photo-tile:hover .album-set-cover, .album-photo-tile:focus-within .album-set-cover { opacity: 1; }
 .photos-albums .date-seg-btn.active, .photos-albums .date-pill.active { background: var(--photo-tint); color: var(--photo-teal); }
 
 .photo-preview-frame { position: relative; flex: none; }
@@ -239,22 +309,28 @@
 .photo-filmstrip button:hover { opacity: 1; }
 .photo-filmstrip img { width: 100%; height: 100%; object-fit: cover; }
 
-.atlas-view { padding: 18px 23px 24px; }
+.atlas-view { padding: 18px 21px 24px; }
 .atlas-heading, .atlas-rail-header, .atlas-drawer-caption, .atlas-drawer-actions { display: flex; align-items: center; gap: 10px; }
 .atlas-heading { justify-content: space-between; margin: 0 0 16px; }
 .atlas-heading h1 { margin: 0; font-size: 26px; letter-spacing: -0.025em; color: var(--photo-ink); }
 .atlas-heading p { margin: 5px 0 0; color: var(--photo-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.atlas-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 235px; align-items: start; gap: 13px; }
-.photo-map-stack { min-width: 0; }
-.atlas-map { height: clamp(330px, 64vh, 740px); border-radius: 14px; border-color: #c8d7cc; background: #d6e6eb; isolation: isolate; }
+.atlas-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 204px; align-items: start; gap: 12px; }
+.photo-map-stack { position: relative; min-width: 0; }
+.atlas-map { height: clamp(390px, calc(100vh - 164px), 930px); border-radius: 13px; border-color: #b2c8c9; background: #bbdeeb; isolation: isolate; }
 .atlas-map:focus-visible { outline: 2px solid var(--photo-teal); outline-offset: 2px; }
-.atlas-pin { width: 49px; height: 42px; border-radius: 7px; box-shadow: 0 2px 6px #1b3d3d70; background: #47716c; }
-.atlas-pin img { border-radius: 5px; }
+.atlas-pin { width: 62px; height: 51px; border: 2px solid #fff; border-radius: 9px; box-shadow: 0 3px 9px #1b3d3d72; background: #47716c; }
+.atlas-pin:hover, .atlas-pin:focus-visible { z-index: 2; }
+.atlas-pin img { border-radius: 7px; }
 .atlas-pin::after { position: absolute; content: ''; bottom: -7px; left: calc(50% - 4px); height: 7px; width: 8px; background: #fff; clip-path: polygon(0 0, 100% 0, 50% 100%); }
 .atlas-pin[aria-pressed="true"] { border-color: #164e51; outline: 2px solid #d8f2e7; z-index: 1; }
 .atlas-pin[aria-pressed="true"]::after { background: #164e51; }
-.atlas-pin span { background: #176365; right: -7px; bottom: 1px; }
-.atlas-pin small { position: absolute; top: calc(100% + 7px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: #f8fffaee; color: #214b4a; padding: 2px 5px; border-radius: 3px; font-size: 10px; font-weight: 700; }
+.atlas-pin span { background: #193b3de8; left: 2px; right: auto; bottom: 2px; font-size: 11px; line-height: 16px; padding: 0 6px; }
+.atlas-pin small { position: absolute; top: calc(100% + 9px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: #fffff8; color: #233f42; padding: 3px 6px; border-radius: 5px; font-size: 12px; font-weight: 700; box-shadow: 0 1px 4px #21434936; }
+.atlas-region {
+  position: absolute; top: 12px; left: 12px; display: flex; align-items: center; gap: 6px;
+  border-radius: 8px; padding: 6px 9px; color: #224849; background: #fffff8f2; font-size: 12px;
+  font-weight: 700; box-shadow: 0 2px 6px #21434929; pointer-events: none;
+}
 .atlas-controls { flex-direction: column; z-index: 2; background: #fffff8f5; border: 1px solid #cbd9cf; padding: 3px; border-radius: 11px; box-shadow: 0 5px 12px #25434024; }
 .atlas-controls .btn { background: transparent; border: none; }
 .atlas-controls .btn:hover { background: var(--photo-tint); }
@@ -264,11 +340,17 @@
 .atlas-scale { bottom: 8px; right: 9px; display: grid; gap: 2px; text-align: center; }
 .atlas-scale span { border: 1px solid #294745; border-top: 0; height: 4px; display: block; }
 .atlas-status { top: 10px; left: 10px; }
+.atlas-region ~ .atlas-status { top: 48px; left: 12px; }
 .atlas-rail { background: #fbfcf8; border: 1px solid var(--photo-line); border-radius: 13px; overflow: hidden; }
 .atlas-rail-header { justify-content: space-between; padding: 12px 12px 8px; }
 .atlas-rail-header h2 { margin: 0; font-size: 15px; }
 .atlas-rail-header small, .atlas-rail-footer small, .atlas-drawer small { color: var(--photo-muted); font-size: 11px; }
-.atlas-rail-list { display: grid; gap: 3px; max-height: min(490px, 49vh); overflow: auto; padding: 0 6px 7px; }
+.atlas-country-picker { display: grid; gap: 5px; margin: 0 10px 9px; color: var(--photo-muted); font-size: 11px; }
+.atlas-country-picker select {
+  min-width: 0; width: 100%; height: 34px; border: 1px solid #d3dfd7; border-radius: 7px;
+  padding: 0 6px; color: var(--photo-ink); background: #fff; font-size: 12px; font-weight: 600;
+}
+.atlas-rail-list { display: grid; gap: 3px; max-height: min(660px, 61vh); overflow: auto; padding: 0 6px 7px; }
 .atlas-place-link { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px; text-align: left; border: 1px solid transparent; color: var(--photo-ink); cursor: pointer; background: transparent; border-radius: 8px; }
 .atlas-place-link:hover, .atlas-place-link[aria-pressed="true"] { background: var(--photo-tint); border-color: #d5e4db; }
 .atlas-place-link > img, .atlas-place-symbol { width: 36px; height: 36px; border-radius: 6px; object-fit: cover; flex: none; }
@@ -279,7 +361,12 @@
 .atlas-place-link > svg { flex: none; color: var(--photo-muted); }
 .atlas-rail-footer { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px; border-top: 1px solid var(--photo-line); }
 .atlas-rail-footer .btn { padding-inline: 8px; }
-.atlas-drawer { background: #fbfcf8; }
+.atlas-drawer {
+  position: absolute; z-index: 3; inset: auto 9px 9px; margin: 0; background: #fbfcf8f2;
+  backdrop-filter: blur(12px); border: 1px solid #c6d6cd; box-shadow: 0 6px 22px #24464438;
+}
+.photo-map-stack[data-drawer="true"] .atlas-scale,
+.photo-map-stack[data-drawer="true"] .places-map-credit { bottom: 186px; }
 .atlas-drawer header { gap: 5px; }
 .atlas-drawer-caption { color: var(--photo-ink); gap: 6px; }
 .atlas-drawer-caption svg { color: var(--photo-teal); }

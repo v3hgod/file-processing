@@ -2,10 +2,19 @@ import { useEffect, useRef, useState } from 'react';
 import type { PlaceBounds } from '../types/api';
 
 type Coordinate = [number, number];
+type MapLabel = [name: string, longitude: number, latitude: number, rank: number];
+interface CulturalGeography {
+  borders: Path2D;
+  disputed: Path2D;
+  regions: Path2D;
+  countries: MapLabel[];
+  cities: MapLabel[];
+}
 export interface MapCamera { longitude: number; latitude: number; zoom: number }
 export interface MapSize { width: number; height: number }
 let coastline: Promise<Path2D> | undefined;
 let geography: Promise<{ land: Path2D; lakes: Path2D; rivers: Path2D }> | undefined;
+let culture: Promise<CulturalGeography> | undefined;
 
 function mapPath(lines: Coordinate[][], closed: boolean) {
   const path = new Path2D();
@@ -36,11 +45,59 @@ function getGeography() {
   return geography;
 }
 
-const worldLabels: Array<[string, number, number, boolean?]> = [
-  ['北美洲', -119, 49], ['南美洲', -61, -16], ['非洲', 19, 9], ['欧洲', 16, 54],
-  ['亚洲', 85, 53], ['大洋洲', 134, -25], ['太平洋', -149, 4, true],
-  ['大西洋', -40, 18, true], ['印度洋', 76, -23, true], ['北冰洋', 65, 78, true],
+function getCulture() {
+  culture ??= import('../assets/natural-earth-cultural.json').then(({ default: data }) => ({
+    borders: mapPath(data.borders as Coordinate[][], false),
+    disputed: mapPath(data.disputed as Coordinate[][], false),
+    regions: mapPath(data.regions as Coordinate[][], false),
+    countries: data.countries as MapLabel[],
+    cities: data.cities as MapLabel[],
+  }));
+  return culture;
+}
+
+const oceans: MapLabel[] = [
+  ['太平洋', -149, 4, 0], ['大西洋', -40, 18, 0], ['印度洋', 76, -23, 0], ['北冰洋', 65, 78, 0],
 ];
+
+function drawLabels(ctx: CanvasRenderingContext2D, size: MapSize, camera: MapCamera, data?: CulturalGeography) {
+  const occupied: Array<{ left: number; right: number; top: number; bottom: number }> = [];
+  const draw = (labels: MapLabel[], maxRank: number, fontSize: number, kind: 'country' | 'city' | 'water') => {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `${kind === 'country' ? 700 : 500} ${fontSize}px "Microsoft YaHei UI", sans-serif`;
+    for (const [name, longitude, latitude, rank] of labels) {
+      if (rank > maxRank) continue;
+      const { x, y } = projectMap(size, camera, longitude, latitude);
+      if (x < 12 || x > size.width - 12 || y < 18 || y > size.height - 18) continue;
+      const half = ctx.measureText(name).width / 2 + 7;
+      const labelY = kind === 'city' ? y + 9 : y;
+      const rect = { left: x - half, right: x + half, top: labelY - fontSize, bottom: labelY + fontSize };
+      if (rect.left < 0 || rect.right > size.width || occupied.some((prior) => rect.left < prior.right
+        && rect.right > prior.left && rect.top < prior.bottom && rect.bottom > prior.top)) continue;
+      occupied.push(rect);
+      if (kind === 'city') {
+        ctx.beginPath();
+        ctx.arc(x, y - 3, 2.3, 0, Math.PI * 2);
+        ctx.fillStyle = '#4e6971';
+        ctx.fill();
+      }
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = kind === 'water' ? 2 : 3;
+      ctx.strokeStyle = kind === 'water' ? '#d2edf3' : '#fffff3';
+      ctx.strokeText(name, x, labelY);
+      ctx.fillStyle = kind === 'water' ? '#215c73' : kind === 'country' ? '#2e4444' : '#334448';
+      ctx.fillText(name, x, labelY);
+    }
+  };
+  const zoom = camera.zoom;
+  if (data) {
+    if (zoom >= 12) draw(data.cities, zoom >= 26 ? 10 : 4, 12, 'city');
+    draw(data.countries, zoom >= 4 ? 8 : zoom >= 2 ? 4 : 3, zoom >= 4 ? 15 : 13, 'country');
+    if (zoom >= 3 && zoom < 12) draw(data.cities, zoom >= 7 ? 2 : 0, 11, 'city');
+  }
+  if (zoom <= 4) draw(oceans, 0, 12, 'water');
+}
 
 export function mapPixelsPerDegree(size: MapSize, camera: MapCamera) {
   return Math.min(size.width / 360, size.height / 180) * camera.zoom;
@@ -57,7 +114,7 @@ export function clampCamera(camera: MapCamera): MapCamera {
     latitude: Math.max(-90, Math.min(90, camera.latitude)), zoom: Math.max(1, Math.min(256, camera.zoom)) };
 }
 
-export function fitMapBounds(size: MapSize, bounds?: PlaceBounds): MapCamera {
+export function fitMapBounds(size: MapSize, bounds?: PlaceBounds, maxZoom = 32): MapCamera {
   if (!bounds || size.width <= 0 || size.height <= 0) return { longitude: 0, latitude: 0, zoom: 1 };
   const base = Math.min(size.width / 360, size.height / 180);
   const width = Math.max(bounds.east - bounds.west, 4);
@@ -65,13 +122,14 @@ export function fitMapBounds(size: MapSize, bounds?: PlaceBounds): MapCamera {
   const availableWidth = Math.max(size.width * 0.58, size.width - 165);
   const availableHeight = Math.max(size.height * 0.58, size.height - 125);
   return clampCamera({ longitude: (bounds.east + bounds.west) / 2, latitude: (bounds.north + bounds.south) / 2,
-    zoom: Math.min(32, availableWidth / (width * base), availableHeight / (height * base)) });
+    zoom: Math.min(maxZoom, availableWidth / (width * base), availableHeight / (height * base)) });
 }
 
 export function OfflineMap({ camera, size, point }: { camera: MapCamera; size: MapSize; point?: Coordinate }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [land, setLand] = useState<Path2D>();
   const [detail, setDetail] = useState<{ land: Path2D; lakes: Path2D; rivers: Path2D }>();
+  const [labels, setLabels] = useState<CulturalGeography>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let current = true;
@@ -80,6 +138,13 @@ export function OfflineMap({ camera, size, point }: { camera: MapCamera; size: M
     return () => { current = false; };
   }, []);
   const regional = camera.zoom >= 3;
+  const showCulture = !point || regional;
+  useEffect(() => {
+    if (!showCulture) return;
+    let current = true;
+    void getCulture().then((value) => { if (current) setLabels(value); }).catch(() => {});
+    return () => { current = false; };
+  }, [showCulture]);
   useEffect(() => {
     if (!regional) return;
     let current = true;
@@ -98,49 +163,42 @@ export function OfflineMap({ camera, size, point }: { camera: MapCamera; size: M
       element.height = h;
     }
     ctx.setTransform(dpi, 0, 0, dpi, 0, 0);
-    ctx.fillStyle = '#d6e6eb';
+    ctx.fillStyle = '#bbdeeb';
     ctx.fillRect(0, 0, size.width, size.height);
     const origin = projectMap(size, camera, 0, 0);
     const ratio = mapPixelsPerDegree(size, camera);
-    const line = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 45, 60].find((step) => step * ratio > 44) || 60;
-    ctx.beginPath();
-    for (let x = origin.x % (line * ratio); x < size.width; x += line * ratio) {
-      ctx.moveTo(x, 0); ctx.lineTo(x, size.height);
-    }
-    for (let y = origin.y % (line * ratio); y < size.height; y += line * ratio) {
-      ctx.moveTo(0, y); ctx.lineTo(size.width, y);
-    }
-    ctx.lineWidth = 0.6;
-    ctx.strokeStyle = '#a6c1cb77';
-    ctx.stroke();
     const visibleLand = regional && detail ? detail.land : land;
     if (visibleLand) {
       ctx.save();
       ctx.translate(origin.x, origin.y);
       ctx.scale(ratio, -ratio);
-      ctx.fillStyle = '#e9eadb';
+      ctx.fillStyle = '#f2f2e4';
       ctx.fill(visibleLand, 'evenodd');
-      ctx.lineWidth = 0.8 / ratio;
-      ctx.strokeStyle = '#a9b5a0';
+      ctx.lineWidth = 0.9 / ratio;
+      ctx.strokeStyle = '#779e9d';
       ctx.stroke(visibleLand);
       if (regional && detail) {
-        ctx.fillStyle = '#c0dbe4';
+        ctx.fillStyle = '#bbdeeb';
         ctx.fill(detail.lakes, 'evenodd');
-        ctx.strokeStyle = '#98bdcb';
-        ctx.lineWidth = 0.55 / ratio;
+        ctx.strokeStyle = '#80b6cb';
+        ctx.lineWidth = 0.8 / ratio;
         if (camera.zoom >= 5) ctx.stroke(detail.rivers);
+      }
+      if (labels) {
+        if (camera.zoom >= 5) {
+          ctx.strokeStyle = '#b0b6a7';
+          ctx.lineWidth = 0.65 / ratio;
+          ctx.stroke(labels.regions);
+        }
+        ctx.strokeStyle = '#7a8e8a';
+        ctx.lineWidth = 1 / ratio;
+        ctx.stroke(labels.borders);
+        ctx.setLineDash([3 / ratio, 3 / ratio]);
+        ctx.stroke(labels.disputed);
       }
       ctx.restore();
     }
-    if (camera.zoom <= 3 && !point && size.width > 500) {
-      ctx.textAlign = 'center';
-      for (const [name, longitude, latitude, water] of worldLabels) {
-        const { x, y } = projectMap(size, camera, longitude, latitude);
-        ctx.fillStyle = water ? '#496e7d' : '#576d57';
-        ctx.font = `${water ? 400 : 600} 12px "Microsoft YaHei UI", sans-serif`;
-        ctx.fillText(name, x, y);
-      }
-    }
+    if (!point) drawLabels(ctx, size, camera, labels);
     if (point) {
       const { x, y } = projectMap(size, camera, ...point);
       ctx.beginPath();
@@ -151,7 +209,7 @@ export function OfflineMap({ camera, size, point }: { camera: MapCamera; size: M
       ctx.strokeStyle = '#fff';
       ctx.stroke();
     }
-  }, [camera, size, point, land, detail, regional]);
+  }, [camera, size, point, land, detail, labels, regional]);
 
   return <>
     <canvas ref={canvas} className="offline-map-canvas" aria-hidden="true" />
