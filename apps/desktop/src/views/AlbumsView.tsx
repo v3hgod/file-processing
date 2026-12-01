@@ -48,7 +48,7 @@ interface AlbumsViewProps {
   onOpenOrganizeAlbum?: (albumId: string, tab: 'organize' | 'smart') => void;
   onRefreshLibrary: () => Promise<void>;
   onRefreshAlbumAssets: () => Promise<void>;
-  onOpenAsset: (asset: AssetItem) => void;
+  onOpenAsset: (asset: AssetItem, sequence: AssetItem[]) => void;
 }
 
 const ALBUM_TYPE_LABELS: Record<string, string> = {
@@ -171,7 +171,7 @@ export function AlbumsView({
   if (activeSmartCol) {
     const selectedSet = new Set(selectedIds);
     return (
-      <div className="scroll-view" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div className="scroll-view photos-albums" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <button
@@ -238,7 +238,7 @@ export function AlbumsView({
                 selectable
                 checked={selectedSet.has(item.id)}
                 onToggleCheck={toggleSelect}
-                onSelect={onOpenAsset}
+                onSelect={(asset) => onOpenAsset(asset, smartAssets)}
               />
             ))}
           </div>
@@ -252,7 +252,7 @@ export function AlbumsView({
     const selectedSet = new Set(selectedIds);
     const existingSet = new Set(albumAssets.map((a) => a.id));
     return (
-      <div className="scroll-view" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div className="scroll-view photos-albums" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div
           style={{
             display: 'flex',
@@ -537,7 +537,7 @@ export function AlbumsView({
                   selectable
                   checked={selectedSet.has(item.id)}
                   onToggleCheck={toggleSelect}
-                  onSelect={onOpenAsset}
+                  onSelect={(asset) => onOpenAsset(asset, albumAssets)}
                 />
                 <button
                   type="button"
@@ -712,63 +712,8 @@ export function AlbumsView({
   const albumYears = facets?.years ?? [];
 
   return (
-    <div className="scroll-view" style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
+    <div className="scroll-view photos-albums" style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
       {/* 苹果相册风格：主题精选与智能回忆 */}
-      {smartCollections.length > 0 && (
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div>
-              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>精选回忆与智能主题</h2>
-              <div style={{ fontSize: 12.5, color: '#64748b', marginTop: 3 }}>
-                融合苹果相册精选集与夸克多维智能找图，自动聚合人像、旅行、自然风景与美食宠物主题
-              </div>
-            </div>
-          </div>
-
-          <div className="smart-memories-grid">
-            {smartCollections.map((col) => (
-              <div
-                key={col.id}
-                className="smart-memory-card"
-                onClick={() => void openSmartCollection(col)}
-              >
-                {col.cover_asset_ids.length >= 2 ? (
-                  <div className="smart-memory-collage">
-                    <img src={buildThumbUrl(col.cover_asset_ids[0])} alt={col.title} />
-                    <img src={buildThumbUrl(col.cover_asset_ids[1])} alt="" />
-                  </div>
-                ) : col.cover_asset_ids.length === 1 ? (
-                  <img
-                    src={buildThumbUrl(col.cover_asset_ids[0])}
-                    alt={col.title}
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                  />
-                ) : null}
-
-                <div className="smart-memory-overlay">
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <strong style={{ fontSize: 15.5 }}>{col.title}</strong>
-                    <span
-                      style={{
-                        fontSize: 11,
-                        fontWeight: 700,
-                        padding: '2px 8px',
-                        borderRadius: 999,
-                        background: col.accent,
-                        color: '#fff',
-                      }}
-                    >
-                      {col.asset_count} 张
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 11.5, opacity: 0.9 }}>{col.subtitle}</div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
       {/* 事件相册与文件夹图集筛选 */}
       <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div
@@ -782,11 +727,8 @@ export function AlbumsView({
         >
           <div>
             <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>
-              图集相册 ({filteredAlbums.length})
+              我的相册 ({filteredAlbums.length})
             </h2>
-            <div style={{ fontSize: 12.5, color: '#64748b', marginTop: 3 }}>
-              按时间地点事件自动聚合，完整保留原目录结构与手动精选
-            </div>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1028,7 +970,13 @@ export function AlbumsView({
         ) : (
           <div className="cards-grid">
             {filteredAlbums.map((album) => (
-              <div key={album.id} className="album-card" onClick={() => onSelectAlbum(album.id)}>
+              <div key={album.id} className="album-card" tabIndex={0} role="button" aria-label={album.title}
+                onClick={() => onSelectAlbum(album.id)} onKeyDown={(event) => {
+                  if (event.currentTarget === event.target && (event.key === 'Enter' || event.key === ' ')) {
+                    event.preventDefault();
+                    onSelectAlbum(album.id);
+                  }
+                }}>
                 <div style={{ position: 'relative' }}>
                   {album.cover_asset_id ? (
                     <img
@@ -1134,6 +1082,62 @@ export function AlbumsView({
           </div>
         )}
       </section>
+
+      {smartCollections.length > 0 && (
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div>
+              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>精选回忆与智能主题</h2>
+              <div style={{ fontSize: 12.5, color: '#64748b', marginTop: 3 }}>
+                融合苹果相册精选集与夸克多维智能找图，自动聚合人像、旅行、自然风景与美食宠物主题
+              </div>
+            </div>
+          </div>
+
+          <div className="smart-memories-grid">
+            {smartCollections.map((col) => (
+              <div
+                key={col.id}
+                className="smart-memory-card"
+                onClick={() => void openSmartCollection(col)}
+              >
+                {col.cover_asset_ids.length >= 2 ? (
+                  <div className="smart-memory-collage">
+                    <img src={buildThumbUrl(col.cover_asset_ids[0])} alt={col.title} />
+                    <img src={buildThumbUrl(col.cover_asset_ids[1])} alt="" />
+                  </div>
+                ) : col.cover_asset_ids.length === 1 ? (
+                  <img
+                    src={buildThumbUrl(col.cover_asset_ids[0])}
+                    alt={col.title}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                  />
+                ) : null}
+
+                <div className="smart-memory-overlay">
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <strong style={{ fontSize: 15.5 }}>{col.title}</strong>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 700,
+                        padding: '2px 8px',
+                        borderRadius: 999,
+                        background: col.accent,
+                        color: '#fff',
+                      }}
+                    >
+                      {col.asset_count} 张
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11.5, opacity: 0.9 }}>{col.subtitle}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
     </div>
   );
 }

@@ -3,8 +3,8 @@ import type { RefObject } from 'react';
 import { PhotoCard } from '../components/PhotoCard';
 import type { AssetItem, TimelineGroup } from '../types/api';
 
-const GAP = 12;
-const HEADER = 36;
+const GAP = 7;
+const HEADER = 43;
 const GROUP_GAP = 24;
 const OVERSCAN = 440;
 
@@ -15,13 +15,14 @@ interface Props {
   showHeadings: boolean;
   onOpenGroup?: (key: string) => void;
   scrollRoot: RefObject<HTMLDivElement | null>;
+  selecting: boolean;
   selected: ReadonlySet<string>;
   onToggle: (id: string) => void;
   onOpen: (asset: AssetItem) => void;
 }
 
 export function VirtualPhotoGrid({
-  groups, thumbSize, originalRatio, showHeadings, onOpenGroup, scrollRoot, selected, onToggle, onOpen,
+  groups, thumbSize, originalRatio, showHeadings, onOpenGroup, scrollRoot, selecting, selected, onToggle, onOpen,
 }: Props) {
   const grid = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 0, top: 0, bottom: 0 });
@@ -51,7 +52,7 @@ export function VirtualPhotoGrid({
       root.removeEventListener('scroll', schedule);
       cancelAnimationFrame(frame);
     };
-  }, [scrollRoot]);
+  }, [scrollRoot, selecting]);
 
   const columns = Math.max(1, Math.floor((viewport.width + GAP) / (thumbSize + GAP)));
   const pitch = originalRatio ? thumbSize + GAP : (viewport.width + GAP) / columns;
@@ -84,16 +85,41 @@ export function VirtualPhotoGrid({
   const start = viewport.top - OVERSCAN;
   const end = viewport.bottom + OVERSCAN;
   return (
-    <div ref={grid} className="virtual-photo-grid" style={{ height: viewport.width ? layout.height : 0 }}>
+    <div ref={grid} className="virtual-photo-grid" data-selecting={selecting}
+      style={{ height: viewport.width ? layout.height : 0 }}
+      onKeyDown={(event) => {
+        const moves: Record<string, [number, number]> = {
+          ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+        };
+        const direction = moves[event.key];
+        const origin = event.target;
+        if (!direction || !(origin instanceof HTMLElement) || !origin.matches('.photo-card')) return;
+        const current = origin.getBoundingClientRect();
+        const [horizontal, vertical] = direction;
+        let distance = Infinity;
+        let next: HTMLElement | undefined;
+        for (const card of event.currentTarget.querySelectorAll<HTMLElement>('.photo-card')) {
+          const rect = card.getBoundingClientRect();
+          const dx = rect.left + rect.width / 2 - current.left - current.width / 2;
+          const dy = rect.top + rect.height / 2 - current.top - current.height / 2;
+          const forward = dx * horizontal + dy * vertical;
+          const sideways = Math.abs(dx * vertical + dy * horizontal);
+          if (forward < 4 || (horizontal && sideways > 4)) continue;
+          const score = forward + sideways * 2;
+          if (score < distance) { distance = score; next = card; }
+        }
+        if (next) { event.preventDefault(); next.focus(); }
+      }}>
       {viewport.width > 0 && layout.sections.map(({ group, top, bottom, rows }) => {
         if (bottom <= start || top >= end) return null;
         const rowTop = top + headingHeight;
         const first = Math.max(0, Math.floor((start - rowTop) / pitch));
         const last = Math.min(rows.length, Math.ceil((end - rowTop) / pitch));
         return (
-          <section key={group.year_month} aria-label={group.label}>
-            {showHeadings && rowTop > start && (
-              <h3 className="timeline-group-title virtual-photo-row" style={{ top }}>
+          <section key={group.year_month} aria-label={group.label} className="virtual-photo-section"
+            style={{ top, height: bottom - top }}>
+            {showHeadings && (
+              <h3 className="timeline-group-title library-sticky-date">
                 <button type="button" className="timeline-date-badge" onClick={() => onOpenGroup?.(group.year_month)}>
                   {group.label}
                 </button>
@@ -107,13 +133,14 @@ export function VirtualPhotoGrid({
                 <div
                   key={row}
                   className={`photo-grid virtual-photo-row ${originalRatio ? 'original-ratio-row' : ''}`}
-                  style={{ top: rowTop + row * pitch, gridTemplateColumns: rowItems.map(({ width }) => `${width}px`).join(' '), height: pitch - GAP }}
+                  style={{ top: headingHeight + row * pitch, gridTemplateColumns: rowItems.map(({ width }) => `${width}px`).join(' '), height: pitch - GAP }}
                 >
                   {rowItems.map(({ asset }) => (
                     <PhotoCard
                       key={asset.id}
                       asset={asset}
-                      selectable
+                      selectable={selecting}
+                      selectOnClick={selecting}
                       quickLook
                       checked={selected.has(asset.id)}
                       onToggleCheck={onToggle}

@@ -161,6 +161,14 @@ export interface PlaceCluster {
   longitude: number;
   count: number;
   cover_id: string;
+  label?: string | null;
+}
+
+export interface PlaceBounds {
+  south: number;
+  north: number;
+  west: number;
+  east: number;
 }
 
 export interface OcrResult {
@@ -245,6 +253,7 @@ export interface PlaceStat {
   city?: string | null;
   asset_count: number;
   cover_asset_id: string | null;
+  bounds?: PlaceBounds;
 }
 
 export interface ProposalItem {

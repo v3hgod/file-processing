@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, FolderPlus, FolderSearch, Info, Lock, Plus, Tag, Unlock, Users, X } from 'lucide-react';
-import { api, buildPreviewUrl } from '../api/client';
+import { api, buildPreviewUrl, buildThumbUrl } from '../api/client';
 import type { AlbumItem, AssetItem, PersonItem, TagDefinition, TaxonomyNode } from '../types/api';
 import { PhotoPreview } from './PhotoPreview';
 import { OfflineMap } from './OfflineMap';
@@ -10,6 +10,9 @@ interface PhotoModalProps {
   immersive?: boolean;
   previous?: AssetItem;
   next?: AssetItem;
+  neighbors?: AssetItem[];
+  inspectorOpen: boolean;
+  onToggleInspector: () => void;
   onNavigate?: (asset: AssetItem) => void;
   nodes: TaxonomyNode[];
   tagCatalog?: TagDefinition[];
@@ -38,6 +41,9 @@ export function PhotoModal({
   immersive = false,
   previous,
   next,
+  neighbors = [],
+  inspectorOpen,
+  onToggleInspector,
   onNavigate,
   nodes,
   tagCatalog = [],
@@ -55,7 +61,6 @@ export function PhotoModal({
   const [targetPersonId, setTargetPersonId] = useState('');
   const [isLockedLocal, setIsLockedLocal] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const [inspectorOpen, setInspectorOpen] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);
   const id = asset?.id;
   useEffect(() => {
@@ -103,7 +108,7 @@ export function PhotoModal({
         onNavigate(neighbor);
       } else if (immersive && event.key.toLowerCase() === 'i' && !event.repeat) {
         event.preventDefault();
-        setInspectorOpen((open) => !open);
+        onToggleInspector();
       } else if (event.key === 'Escape' || (immersive && event.key === ' ' && event.target === dialog.current && !event.repeat)) {
         event.preventDefault();
         onClose();
@@ -111,7 +116,7 @@ export function PhotoModal({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [asset, previous, next, onNavigate, onClose, immersive]);
+  }, [asset, previous, next, onNavigate, onClose, immersive, onToggleInspector]);
 
   if (!asset) return null;
   const flatOptions = flattenNodes(nodes);
@@ -153,10 +158,10 @@ export function PhotoModal({
     <div className={`modal-backdrop ${immersive ? 'quicklook-backdrop' : ''}`} onClick={onClose}>
       <div className={`modal-card ${immersive ? 'quicklook-card' : ''}`} ref={dialog}
         aria-label={asset.file_name} aria-modal="true" role="dialog" tabIndex={-1} onClick={(e) => e.stopPropagation()}>
-        <PhotoPreview key={asset.id} asset={asset} interactive={immersive} >
+        <PhotoPreview key={asset.id} asset={asset} interactive={immersive} hasFilmstrip={immersive && neighbors.length > 1}>
           {immersive && <div className="quicklook-header">
             <span title={asset.file_name}>{asset.file_name}</span>
-            <button type="button" className="btn" aria-pressed={inspectorOpen} onClick={() => setInspectorOpen(!inspectorOpen)}>
+            <button type="button" className="btn" aria-pressed={inspectorOpen} onClick={onToggleInspector}>
               <Info size={16} /> 信息
             </button>
             <button type="button" className="btn" aria-label="关闭照片预览" onClick={onClose}><X size={17} /></button>
@@ -167,6 +172,16 @@ export function PhotoModal({
                 onClick={() => previous && onNavigate(previous)}><ChevronLeft size={20} /></button>
               <button type="button" className="btn" disabled={!next} aria-label="下一张"
                 onClick={() => next && onNavigate(next)}><ChevronRight size={20} /></button>
+            </div>
+          )}
+          {immersive && onNavigate && neighbors.length > 1 && (
+            <div className="photo-filmstrip" aria-label="附近照片">
+              {neighbors.map((neighbor) => (
+                <button type="button" key={neighbor.id} aria-current={neighbor.id === asset.id ? 'true' : undefined}
+                  title={neighbor.file_name} onClick={() => neighbor.id !== asset.id && onNavigate(neighbor)}>
+                  <img src={buildThumbUrl(neighbor.id)} alt={neighbor.file_name} />
+                </button>
+              ))}
             </div>
           )}
         </PhotoPreview>

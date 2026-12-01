@@ -143,7 +143,7 @@ function applyPreferencesToDom(prefs: UserPreferences) {
 export function App() {
   const [ready, setReady] = useState(false);
   const [sidecarBanner, setSidecarBanner] = useState<string | null>(null);
-  const [activeView, setActiveView] = useState<ActiveView>('home');
+  const [activeView, setActiveView] = useState<ActiveView>('library');
 
   const [query, setQuery] = useState('');
   const [triageFilter, setTriageFilter] = useState<'all' | 'normal' | 'junk_suspected'>('all');
@@ -204,9 +204,13 @@ export function App() {
   } | null>(null);
 
   const [activeAsset, setActiveAsset] = useState<AssetItem | null>(null);
+  const [previewInfo, setPreviewInfo] = useState(false);
+  const [previewSequence, setPreviewSequence] = useState<AssetItem[]>([]);
   const focusBeforePreview = useRef<HTMLElement | null>(null);
   const closePhoto = useCallback(() => {
     setActiveAsset(null);
+    setPreviewInfo(false);
+    setPreviewSequence([]);
     const previous = focusBeforePreview.current;
     focusBeforePreview.current = null;
     requestAnimationFrame(() => {
@@ -554,10 +558,16 @@ export function App() {
   const openRenameRef = useRef(handleOpenGlobalRename);
   openRenameRef.current = handleOpenGlobalRename;
 
+  const sequenceIndex = (activeView === 'places' || activeView === 'albums') && activeAsset ? previewSequence.findIndex((asset) => asset.id === activeAsset.id) : -1;
+  const previewNavigation = activeView === 'library' && libraryPreview?.assetId === activeAsset?.id ? libraryPreview
+    : sequenceIndex >= 0 ? {
+      previous: previewSequence[sequenceIndex - 1], next: previewSequence[sequenceIndex + 1],
+      neighbors: previewSequence.slice(Math.max(0, sequenceIndex - 3), sequenceIndex + 4),
+    } : null;
   const appVersion = overview?.version || '0.2.1';
 
   return (
-    <div className="app-shell" data-sidebar-collapsed={sidebarCollapsed}>
+    <div className="app-shell" data-view={activeView} data-sidebar-collapsed={sidebarCollapsed}>
       <Sidebar
         collapsed={sidebarCollapsed}
         activeView={activeView}
@@ -686,6 +696,9 @@ export function App() {
 
           {activeView === 'library' && (
             <AllLibraryView
+              onAddFolders={handleAddFolders}
+              onClearQuery={() => setQuery('')}
+              hasSources={sources.length > 0}
               query={query}
               facets={galleryFacets}
               filter={libraryFilter}
@@ -712,10 +725,6 @@ export function App() {
                   assetIds,
                   scopeLabel,
                 });
-              }}
-              onOpenQuickOrganize={() => {
-                setOrganizeModalOpts({ tab: 'organize', scopeType: 'all', scopeId: '' });
-                setQuickOrganizeOpen(true);
               }}
               onRefreshLibrary={async () => {
                 await Promise.all([refreshCore(), refreshAssets()]);
@@ -825,7 +834,7 @@ export function App() {
                   setAlbumAssets(r.items);
                 }
               }}
-              onOpenAsset={openPhoto}
+              onOpenAsset={(asset, neighbors) => { setPreviewSequence(neighbors); openPhoto(asset); }}
             />
           )}
 
@@ -891,7 +900,7 @@ export function App() {
 
           {activeView === 'places' && (
             <PlacesView
-              onOpenAsset={openPhoto}
+              onOpenAsset={(asset, neighbors) => { setPreviewSequence(neighbors); openPhoto(asset); }}
               gpsTotal={placesStats.gps_total}
               places={placesStats.places}
               query={query}
@@ -958,10 +967,13 @@ export function App() {
 
       <PhotoModal
         key={activeAsset?.id}
-        immersive={activeView === 'library' || activeView === 'places'}
+        immersive={activeView === 'library' || activeView === 'places' || activeView === 'albums'}
         asset={activeAsset}
-        previous={activeView === 'library' && libraryPreview?.assetId === activeAsset?.id ? libraryPreview?.previous : undefined}
-        next={activeView === 'library' && libraryPreview?.assetId === activeAsset?.id ? libraryPreview?.next : undefined}
+        previous={previewNavigation?.previous}
+        next={previewNavigation?.next}
+        neighbors={previewNavigation?.neighbors}
+        inspectorOpen={previewInfo}
+        onToggleInspector={() => setPreviewInfo((visible) => !visible)}
         onNavigate={setActiveAsset}
         nodes={treeRoots}
         tagCatalog={tagCatalog}

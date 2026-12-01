@@ -1,4 +1,3 @@
-import type { LibraryScale } from '../types/api';
 import { useState } from 'react';
 import {
   Camera,
@@ -23,12 +22,9 @@ interface GalleryFilterBarProps {
   facets: GalleryFacets | null;
   filter: GalleryFilterState;
   onChangeFilter: (next: GalleryFilterState) => void;
-  thumbSize: number;
-  originalRatio?: boolean;
-  onOriginalRatioChange?: (enabled: boolean) => void;
-  onThumbSizeChange: (size: number) => void;
-  granularity?: LibraryScale;
-  onGranularityChange?: (g: LibraryScale) => void;
+  thumbSize?: number;
+  onThumbSizeChange?: (size: number) => void;
+
 }
 
 export const EMPTY_GALLERY_FILTER: GalleryFilterState = {
@@ -59,11 +55,7 @@ export function GalleryFilterBar({
   filter,
   onChangeFilter,
   thumbSize,
-  originalRatio,
-  onOriginalRatioChange,
   onThumbSizeChange,
-  granularity,
-  onGranularityChange,
 }: GalleryFilterBarProps) {
   const [mediaMenuOpen, setMediaMenuOpen] = useState(false);
   const [smartMenuOpen, setSmartMenuOpen] = useState(false);
@@ -149,7 +141,7 @@ export function GalleryFilterBar({
           </select>
 
           {/* 媒体类型下拉（参考夸克网盘截图2） */}
-          <div style={{ position: 'relative' }}>
+          <div className="gf-menu-anchor">
             <button
               type="button"
               className={`gf-trigger ${filter.mediaKind !== 'all' ? 'active' : ''}`}
@@ -160,7 +152,7 @@ export function GalleryFilterBar({
             </button>
 
             {mediaMenuOpen && (
-              <div className="gf-popover" style={{ width: 250 }}>
+              <div className="gf-popover gf-popover-media">
                 <div className="gf-popover-title">选择媒体类型</div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   {(facets?.media_types ?? []).map((mt) => {
@@ -209,7 +201,7 @@ export function GalleryFilterBar({
           </div>
 
           {/* 智能找图：人物 / 地点 / 事物（参考夸克网盘截图3 & 4） */}
-          <div style={{ position: 'relative' }}>
+          <div className="gf-menu-anchor">
             <button
               type="button"
               className={`gf-trigger ${smartSelectedCount > 0 ? 'active' : ''}`}
@@ -233,7 +225,7 @@ export function GalleryFilterBar({
             </button>
 
             {smartMenuOpen && (
-              <div className="gf-popover" style={{ width: 470, maxWidth: '90vw' }}>
+              <div className="gf-popover gf-popover-smart">
                 {/* 人物头像墙 */}
                 <div>
                   <div className="gf-section-head">
@@ -413,49 +405,14 @@ export function GalleryFilterBar({
           )}
         </div>
 
-        {/* 右侧：缩略图密度缩放条 + 年 / 月 / 日切换（参考夸克网盘截图1） */}
-        <div className="gf-right">
-          <div className="gf-zoom-box" title="调节照片墙网格缩放大小">
-            <ZoomOut size={13} color="#64748b" />
-            <input
-              type="range"
-              min={96}
-              max={220}
-              step={8}
-              value={thumbSize}
-              onChange={(e) => onThumbSizeChange(Number(e.target.value))}
-            />
-            <ZoomIn size={13} color="#64748b" />
-          </div>
-
-          {onOriginalRatioChange && (
-            <button type="button" className="btn" aria-pressed={originalRatio}
-              onClick={() => onOriginalRatioChange(!originalRatio)}>
-              {originalRatio ? '原始比例' : '正方形'}
-            </button>
-          )}
-          {granularity && onGranularityChange && (
-            <div className="date-segmented-bar" title="切换按年 / 按月 / 按日的时间分组视图">
-              {(
-                [
-                  ['year', '年'],
-                  ['month', '月'],
-                  ['day', '日'],
-                  ['all', '全部'],
-                ] as const
-              ).map(([gVal, gLabel]) => (
-                <button
-                  key={gVal}
-                  type="button"
-                  className={`date-seg-btn ${granularity === gVal ? 'active' : ''}`}
-                  onClick={() => onGranularityChange(gVal)}
-                >
-                  {gLabel}
-                </button>
-              ))}
+        {thumbSize !== undefined && onThumbSizeChange && (
+          <div className="gf-right">
+            <div className="gf-zoom-box">
+              <ZoomOut size={14} /><input type="range" min={96} max={224} step={8} value={thumbSize}
+                aria-label="相册缩略图大小" onChange={(event) => onThumbSizeChange(Number(event.target.value))} /><ZoomIn size={14} />
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* 精致年 / 月快捷日期胶囊条 */}

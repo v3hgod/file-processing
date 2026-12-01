@@ -1,7 +1,9 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   PanelLeft,
   Brain,
+  Ellipsis,
+  ScanLine,
   FolderPlus,
   RefreshCw,
   Search,
@@ -40,7 +42,7 @@ const VIEW_HEADERS: Record<ActiveView, { title: string; subtitle: string; search
   library: {
     title: '图库',
     subtitle: '全量内容总览与多维筛选',
-    searchPlaceholder: '搜索全部图库：自然语言、标签、文件名、地级市或人物...',
+    searchPlaceholder: '搜索照片、人物、地点或图中文字',
   },
   mindmap: {
     title: '分类脑图',
@@ -48,7 +50,7 @@ const VIEW_HEADERS: Record<ActiveView, { title: string; subtitle: string; search
     searchPlaceholder: '搜索分类节点、自然语言场景（如 海边日落）、图内文字或城市...',
   },
   albums: {
-    title: '图集分类',
+    title: '相册',
     subtitle: '事件与旅行相册',
     searchPlaceholder: '按图集名称、主题分类或地级市筛选相册（如 杭州市、事件主题）...',
   },
@@ -60,7 +62,7 @@ const VIEW_HEADERS: Record<ActiveView, { title: string; subtitle: string; search
   places: {
     title: '地点足迹',
     subtitle: '按中国地级市与海外都市聚合',
-    searchPlaceholder: '输入地级市或省份名称快速定位足迹（如 濮阳市、南阳市）...',
+    searchPlaceholder: '搜索城市或地区',
   },
   tags: {
     title: '标签体系',
@@ -68,7 +70,7 @@ const VIEW_HEADERS: Record<ActiveView, { title: string; subtitle: string; search
     searchPlaceholder: '搜索任意标签名或分组（如 家庭合影、海滨海岛、美食打卡）...',
   },
   dedup: { title: '去重中心', subtitle: '四重安全校验 · 始终保留画质最佳原图' },
-  organize: { title: '整理审核台', subtitle: '先预演后落盘 · 支持按执行类型回溯并一键撤销' },
+  organize: { title: '整理工作台', subtitle: '先预演后落盘 · 支持按执行类型回溯并一键撤销' },
   settings: { title: '系统设置', subtitle: 'DIY 外观主题、AI 大模型、整理命名规则、时空聚类与更新通道' },
 };
 
@@ -94,6 +96,9 @@ export function SearchBar({
   onOpenVlmModal,
   hasSources,
 }: SearchBarProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const aiProgress = aiStatus?.progress;
   const pendingStage2 = aiStatus?.counts.pending_stage2 ?? 0;
@@ -102,6 +107,29 @@ export function SearchBar({
   const hasNewUpdate = Boolean(updateResult?.has_newer_version && !updateResult?.is_ignored);
   const meta = VIEW_HEADERS[activeView];
   const supportsSearch = Boolean(meta.searchPlaceholder);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) setMenuOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenuOpen(false);
+        moreButton.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [menuOpen]);
+
+  const runAction = (action: () => void) => {
+    setMenuOpen(false);
+    action();
+  };
   const supportsTriage = activeView === 'mindmap';
 
   useEffect(() => {
@@ -119,153 +147,78 @@ export function SearchBar({
   }, []);
 
   return (
-    <header className="topbar">
-      <button type="button" className="btn sidebar-toggle" onClick={onToggleSidebar}
-        aria-expanded={!sidebarCollapsed} aria-controls="main-sidebar" aria-label={sidebarCollapsed ? '展开导航' : '折叠导航'}>
-        <PanelLeft size={18} />
-      </button>
-      {supportsSearch ? (
+    <header className="topbar photo-command-bar">
+      <div className="photo-command-context">
+        <button type="button" className="btn command-icon" onClick={onToggleSidebar}
+          aria-expanded={!sidebarCollapsed} aria-controls="main-sidebar" aria-label={sidebarCollapsed ? '展开导航' : '折叠导航'}>
+          <PanelLeft size={17} />
+        </button>
+        <span className="command-title">{meta.title}</span>
+      </div>
+
+      {supportsSearch && (
         <div className="search-wrap">
-          <Search size={15} className="search-icon" />
-          <input
-            ref={inputRef}
-            className="search-input"
-            value={query}
-            onChange={(e) => onQueryChange(e.target.value)}
-            placeholder={meta.searchPlaceholder}
-          />
+          <Search size={15} className="search-icon" aria-hidden="true" />
+          <input ref={inputRef} className="search-input" value={query} aria-label={meta.title + '搜索'}
+            onChange={(event) => onQueryChange(event.target.value)} placeholder={meta.searchPlaceholder} />
           {query ? (
-            <button
-              type="button"
-              onClick={() => onQueryChange('')}
-              className="search-clear-btn"
-              title="清空搜索"
-            >
+            <button type="button" onClick={() => onQueryChange('')} className="search-clear-btn" aria-label="清空搜索">
               <X size={14} />
             </button>
-          ) : (
-            <kbd className="search-kbd">Ctrl+K</kbd>
-          )}
-        </div>
-      ) : (
-        <div className="topbar-view-heading">
-          <span className="topbar-view-title">{meta.title}</span>
-          <span className="topbar-view-sub">{meta.subtitle}</span>
+          ) : <kbd className="search-kbd">Ctrl K</kbd>}
         </div>
       )}
 
-      {supportsTriage && (
-        <div className="triage-tabs" title="仅对存在照片列表的时间线与分类脑图生效">
-          <button
-            type="button"
-            className={`triage-tab ${triageFilter === 'all' ? 'active' : ''}`}
-            onClick={() => onTriageChange('all')}
-          >
-            全部照片
-          </button>
-          <button
-            type="button"
-            className={`triage-tab ${triageFilter === 'normal' ? 'active' : ''}`}
-            onClick={() => onTriageChange('normal')}
-          >
-            正常相册
-          </button>
-          <button
-            type="button"
-            className={`triage-tab ${triageFilter === 'junk_suspected' ? 'active' : ''}`}
-            onClick={() => onTriageChange('junk_suspected')}
-          >
-            杂图预审
-          </button>
-        </div>
-      )}
+      {supportsTriage && <div className="triage-tabs" aria-label="照片预审范围">
+        {([['all', '全部'], ['normal', '正常'], ['junk_suspected', '待预审']] as const).map(([value, label]) => (
+          <button type="button" key={value} className={'triage-tab ' + (triageFilter === value ? 'active' : '')}
+            aria-pressed={triageFilter === value} onClick={() => onTriageChange(value)}>{label}</button>
+        ))}
+      </div>}
 
       <div className="topbar-actions">
-        {scanStatus?.is_scanning && (
-          <span className="scan-banner">
-            扫描 {scanStatus.processed + scanStatus.skipped}/{scanStatus.discovered}
+        {(scanStatus?.is_scanning || aiProgress?.is_running || pendingOcr > 0) && (
+          <span className="command-progress" role="status">
+            <ScanLine size={15} />
+            <span>{scanStatus?.is_scanning ? '扫描中 ' + (scanStatus.processed + scanStatus.skipped) + '/' + scanStatus.discovered
+              : aiProgress?.is_running ? '识别中 ' + (aiProgress.processed + aiProgress.failed + (aiProgress.skipped ?? 0)) + '/' + aiProgress.total
+              : '待识字 ' + pendingOcr}</span>
           </span>
         )}
-        {aiProgress?.is_running && (
-          <span className="scan-banner">
-            人脸与场景 {aiProgress.processed + aiProgress.failed + (aiProgress.skipped ?? 0)}/{aiProgress.total}
-          </span>
-        )}
-        {pendingOcr > 0 && (
-          <span className="scan-banner" title="等待图中文字识别，包含仍受锁定保护的任务">
-            文字待识别 {pendingOcr}
-          </span>
-        )}
-        {failedOcr > 0 && (
-          <button type="button" className="btn" onClick={onRetryOcr}
-            title={aiStatus?.engines.ocr.last_error ?? '重试未完成的图中文字识别'}>
-            重试文字识别 ({failedOcr})
+        <button type="button" className="btn command-import" onClick={onAddFolders} aria-label="导入本地目录">
+          <FolderPlus size={16} /> <span>导入</span>
+        </button>
+        <div className="command-more" ref={menuRef}>
+          <button type="button" className="btn command-icon" ref={moreButton} onClick={() => setMenuOpen(!menuOpen)}
+            aria-expanded={menuOpen} aria-controls="photo-command-menu" aria-label="更多功能" title="更多功能">
+            <Ellipsis size={19} />
+            {(hasNewUpdate || failedOcr > 0) && <span className="command-indicator" />}
           </button>
-        )}
-        <button
-          type="button"
-          className={`ver-pill ${hasNewUpdate ? 'has-update' : ''}`}
-          onClick={onOpenUpdateModal}
-          title="点击查看版本信息或检查更新"
-        >
-          {hasNewUpdate
-            ? `发现新版 ${updateResult?.latest_version}`
-            : `v${appVersion}`}
-        </button>
-        <button type="button" className="btn" onClick={onAddFolders}>
-          <FolderPlus size={14} />
-          添加目录
-        </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={!hasSources || scanStatus?.is_scanning}
-          onClick={onTriggerScan}
-          title="重新扫描已接入的本地文件夹"
-        >
-          <RefreshCw size={14} />
-          {scanStatus?.is_scanning ? '扫描中' : '扫描'}
-        </button>
-        <button type="button" className="btn btn-subtle-warm" onClick={onOpenRename}>
-          <Sparkles size={14} />
-          按规则命名
-        </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={
-            aiProgress?.is_running ||
-            (pendingStage2 === 0 && (aiStatus?.counts.done_stage2 ?? 0) === 0)
-          }
-          onClick={onTriggerAi}
-          title="运行本地人脸聚类、语义识图与图内文字识别"
-        >
-          <Brain size={14} />
-          {aiProgress?.is_running
-            ? '识别中...'
-            : pendingStage2 > 0
-              ? `智能识别 (${pendingStage2})`
-              : '重新识别'}
-        </button>
-        <button
-          type="button"
-          className="btn"
-          onClick={onOpenVlmModal}
-          title="配置主流 AI 大模型与分类提示词（输入 API Key 即可一键接入）"
-        >
-          <Settings2 size={14} />
-          模型配置
-        </button>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={!hasSources}
-          onClick={onOpenQuickOrganize}
-          title="选定输出目录与模式后，自动生成并安全执行全库文件夹归档"
-        >
-          <Wand2 size={14} />
-          一键整理
-        </button>
+          {menuOpen && <div className="command-menu" id="photo-command-menu">
+            <div className="command-menu-group">
+              <button type="button" disabled={!hasSources || scanStatus?.is_scanning} onClick={() => runAction(onTriggerScan)}>
+                <RefreshCw size={16} /> 重新扫描目录
+              </button>
+              <button type="button" disabled={aiProgress?.is_running || (pendingStage2 === 0 && !aiStatus?.counts.done_stage2)}
+                onClick={() => runAction(onTriggerAi)}>
+                <Brain size={16} /> {pendingStage2 > 0 ? '本地识别（' + pendingStage2 + '）' : '重新识别'}
+              </button>
+              {failedOcr > 0 && <button type="button" onClick={() => runAction(onRetryOcr)}>
+                <ScanLine size={16} /> 重试文字识别（{failedOcr}）
+              </button>}
+            </div>
+            <div className="command-menu-group">
+              <button type="button" onClick={() => runAction(onOpenRename)}><Sparkles size={16} /> 按规则命名</button>
+              <button type="button" disabled={!hasSources} onClick={() => runAction(onOpenQuickOrganize)}>
+                <Wand2 size={16} /> 按范围整理
+              </button>
+              <button type="button" onClick={() => runAction(onOpenVlmModal)}><Settings2 size={16} /> 模型配置</button>
+              <button type="button" onClick={() => runAction(onOpenUpdateModal)}><RefreshCw size={16} />
+                {hasNewUpdate ? '发现 ' + updateResult?.latest_version : '检查更新'} <small>v{appVersion}</small>
+              </button>
+            </div>
+          </div>}
+        </div>
       </div>
     </header>
   );

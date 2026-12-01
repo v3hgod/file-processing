@@ -14,8 +14,8 @@ function revealAfterDecode(image: HTMLImageElement, setStatus: (status: ImageSta
   );
 }
 
-export function PhotoPreview({ asset, children, interactive = false }: {
-  asset: AssetItem; children?: ReactNode; interactive?: boolean;
+export function PhotoPreview({ asset, children, interactive = false, hasFilmstrip = false }: {
+  asset: AssetItem; children?: ReactNode; interactive?: boolean; hasFilmstrip?: boolean;
 }) {
   const [thumbnail, setThumbnail] = useState<ImageStatus>('loading');
   const [preview, setPreview] = useState<ImageStatus>('loading');
@@ -29,7 +29,8 @@ export function PhotoPreview({ asset, children, interactive = false }: {
   const [ocr, setOcr] = useState<OcrResult | null>(null);
   const [feedback, setFeedback] = useState('');
   const imageSize = previewSize ?? thumbSize ?? { width: asset.width || 4, height: asset.height || 3 };
-  const fit = Math.min(viewport.width / imageSize.width, viewport.height / imageSize.height);
+  const reserved = interactive ? (hasFilmstrip ? 160 : 96) : 0;
+  const fit = Math.min(viewport.width / imageSize.width, Math.max(0, viewport.height - reserved) / imageSize.height);
   const width = fit * imageSize.width;
   const height = fit * imageSize.height;
   const bothFailed = thumbnail === 'failed' && preview === 'failed';
@@ -84,7 +85,7 @@ export function PhotoPreview({ asset, children, interactive = false }: {
   }
 
   return (
-    <div className="modal-preview" ref={surface}
+    <div className="modal-preview" data-filmstrip={hasFilmstrip} ref={surface}
       onPointerDown={(event) => {
         if (!interactive || transform.zoom === 1 || event.button !== 0 ||
           (event.target as HTMLElement).closest('button, [data-ocr-line]')) return;

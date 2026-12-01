@@ -10,6 +10,7 @@ interface PhotoCardProps {
   checked?: boolean;
   onToggleCheck?: (assetId: string) => void;
   quickLook?: boolean;
+  selectOnClick?: boolean;
 }
 
 export const PhotoCard = memo(function PhotoCard({
@@ -19,6 +20,7 @@ export const PhotoCard = memo(function PhotoCard({
   checked = false,
   onToggleCheck,
   quickLook = false,
+  selectOnClick = false,
 }: PhotoCardProps) {
   const isJunk = asset.triage_status === 'junk_suspected' || asset.triage_status === 'junk_confirmed';
   const isLocked = Boolean(asset.is_locked || asset.source_locked);
@@ -34,6 +36,10 @@ export const PhotoCard = memo(function PhotoCard({
         e.dataTransfer.effectAllowed = 'move';
       }}
       onClick={() => {
+        if (selectOnClick) {
+          onToggleCheck?.(asset.id);
+          return;
+        }
         if (quickLook) return;
         if (selectable && onToggleCheck && checked) {
           onToggleCheck(asset.id);
@@ -42,12 +48,13 @@ export const PhotoCard = memo(function PhotoCard({
         onSelect(asset);
       }}
       onDoubleClick={(event) => {
-        if (quickLook && !(event.target as HTMLElement).closest('label, input')) onSelect(asset);
+        if (quickLook && !selectOnClick && !(event.target as HTMLElement).closest('label, input')) onSelect(asset);
       }}
       onKeyDown={(event) => {
         if (quickLook && event.target === event.currentTarget && (event.key === ' ' || event.key === 'Enter')) {
           event.preventDefault();
-          onSelect(asset);
+          if (selectOnClick && event.key === ' ') onToggleCheck?.(asset.id);
+          else onSelect(asset);
         }
       }}
       title={`${asset.file_name}\n${asset.current_path}${isLocked ? '\n🔒 已锁定保护：只新增不删减、不调整' : '\n提示：可拖拽到左侧脑图节点修改分类'}`}

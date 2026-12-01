@@ -71,6 +71,12 @@ def test_shared_gallery_search_map_and_burst_album(tmp_path: Path, monkeypatch) 
         assert map_response.status_code == 200
         cell = map_response.json()["clusters"][0]
         assert cell["count"] == 2
+        assert cell["label"] == "杭州" and cell["cover_id"] == "burst-b"
+        assert client.get("/api/places/map", params={"q": "上海"}).json()["clusters"][0]["cover_id"] == "locked-cat"
+        place = next(place for place in client.get("/api/places/stats").json()["places"] if place["city"] == "杭州")
+        assert place["bounds"] == {"south": 30.25, "north": 30.26, "west": 120.15, "east": 120.16}
+        whole_city = client.get("/api/places/map/photos", params={"city": "杭州"}).json()
+        assert [item["id"] for item in whole_city["items"]] == ["burst-b", "burst-a"]
         photos = client.get("/api/places/map/photos", params={
             "row": int(cell["row"]), "column": int(cell["column"]), "step": 1, "city": "杭州", "limit": 1, "offset": 1,
         }).json()

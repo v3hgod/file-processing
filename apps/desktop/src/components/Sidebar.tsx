@@ -1,4 +1,5 @@
 import {
+  ChevronDown,
   Eraser,
   Eye,
   EyeOff,
@@ -18,7 +19,7 @@ import {
 } from 'lucide-react';
 import authorAvatar from '../assets/author-avatar.png';
 import type { ActiveView, MediaSource } from '../types/api';
-import { AUTHOR_WECHAT_ID, AUTHOR_WECHAT_NICKNAME } from './DonateModal';
+import { AUTHOR_WECHAT_NICKNAME } from './DonateModal';
 
 interface SidebarProps {
   activeView: ActiveView;
@@ -66,45 +67,21 @@ export function Sidebar({
   onOpenDonate,
 }: SidebarProps) {
   const navGroups: Array<{ title: string; items: NavItemConfig[] }> = [
-    {
-      title: '核心工作区',
-      items: [
-        { id: 'home', label: '首页概览', icon: Home, count: '概览' },
-        { id: 'library', label: '图库', icon: LayoutGrid, count: totalPhotos },
-        { id: 'mindmap', label: '分类脑图', icon: GitFork, count: totalPhotos },
-      ],
-    },
-    {
-      title: '智能归档',
-      items: [
-        { id: 'albums', label: '图集分类', icon: Images, count: albumsCount },
-        { id: 'people', label: '人像墙', icon: Users, count: peopleCount },
-        { id: 'places', label: '地点足迹', icon: MapPin, count: gpsTotal },
-        { id: 'tags', label: '标签体系', icon: Tags, count: tagsCount },
-      ],
-    },
-    {
-      title: '清理审核',
-      items: [
-        {
-          id: 'dedup',
-          label: '去重中心',
-          icon: Eraser,
-          count: dedupGroupsCount > 0 ? `${dedupGroupsCount} 组` : 0,
-          amber: dedupGroupsCount > 0,
-        },
-        {
-          id: 'organize',
-          label: '整理工作台',
-          icon: FolderCheck,
-          count: pendingProposalsCount,
-          amber: pendingProposalsCount > 0,
-        },
-      ],
-    },
+    { title: '浏览', items: [
+      { id: 'library', label: '图库', icon: LayoutGrid, count: totalPhotos },
+      { id: 'albums', label: '相册', icon: Images, count: albumsCount },
+      { id: 'people', label: '人物', icon: Users, count: peopleCount },
+      { id: 'places', label: '地点足迹', icon: MapPin, count: gpsTotal },
+    ] },
+    { title: '整理', items: [
+      { id: 'mindmap', label: '分类脑图', icon: GitFork },
+      { id: 'tags', label: '标签', icon: Tags, count: tagsCount },
+      { id: 'dedup', label: '去重中心', icon: Eraser, count: dedupGroupsCount, amber: dedupGroupsCount > 0 },
+      { id: 'organize', label: '整理工作台', icon: FolderCheck, count: pendingProposalsCount, amber: pendingProposalsCount > 0 },
+    ] },
   ];
 
-  const watchingCount = sources.filter((s) => s.watch_enabled).length;
+  const watchingCount = sources.filter((source) => source.watch_enabled).length;
 
   return (
     <aside id="main-sidebar" className="sidebar" hidden={collapsed}>
@@ -115,14 +92,8 @@ export function Sidebar({
           </div>
           <div style={{ minWidth: 0 }}>
             <div className="brand-title">文件处理</div>
-            <div className="brand-sub">本地隐私 · 智能整理管家</div>
+            <div className="brand-sub">本地相册</div>
           </div>
-        </div>
-        <div className="engine-status-pill">
-          <span className="engine-status-dot" />
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            本地引擎就绪{watchingCount > 0 ? ` · ${watchingCount} 目录守护` : ' · 离线运行'}
-          </span>
         </div>
       </div>
 
@@ -138,15 +109,16 @@ export function Sidebar({
                     key={item.id}
                     type="button"
                     className={`nav-btn ${activeView === item.id ? 'active' : ''}`}
+                    aria-current={activeView === item.id ? 'page' : undefined}
                     onClick={() => onSelectView(item.id)}
                   >
                     <span className="nav-btn-left">
                       <Icon size={15} />
                       <span>{item.label}</span>
                     </span>
-                    {item.count !== undefined && (
+                    {typeof item.count === 'number' && item.count > 0 && (
                       <span className={`pill-count ${item.amber ? 'amber' : ''}`}>
-                        {item.count}
+                        {item.count.toLocaleString('zh-CN')}
                       </span>
                     )}
                   </button>
@@ -157,15 +129,16 @@ export function Sidebar({
         ))}
       </div>
 
-      <div className="nav-section-label">
-        <span>监控源目录</span>
-        <span className="tabular-nums">{sources.length}</span>
-      </div>
+      <details className="sidebar-library-sources">
+        <summary className="nav-section-label">
+          <span>图库来源</span>
+          <span>{sources.length} <ChevronDown size={13} /></span>
+        </summary>
       <div className="sources-box">
         <div className="sources-scroll">
           {sources.length === 0 ? (
             <div style={{ fontSize: 11.5, color: 'var(--text-muted)', padding: '6px 8px', lineHeight: 1.5 }}>
-              尚未添加文件夹，点击顶部「添加目录」开始。
+              通过顶部「导入」添加照片目录。
             </div>
           ) : (
             sources.map((src) => (
@@ -235,34 +208,23 @@ export function Sidebar({
         </div>
       </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <button
-          type="button"
-          className={`nav-btn ${activeView === 'settings' ? 'active' : ''}`}
-          style={{
-            border: activeView === 'settings' ? 'none' : '1px solid var(--border-subtle)',
-            background: activeView === 'settings' ? undefined : 'rgba(255, 255, 255, 0.72)',
-          }}
-          onClick={() => onSelectView('settings')}
-        >
-          <span className="nav-btn-left">
-            <Settings size={15} />
-            <span>系统设置</span>
-          </span>
-          <span className="pill-count">DIY 偏好</span>
+      </details>
+
+      <div className="sidebar-footer">
+        <button type="button" className={'nav-btn ' + (activeView === 'home' ? 'active' : '')}
+          onClick={() => onSelectView('home')} aria-current={activeView === 'home' ? 'page' : undefined}>
+          <span className="nav-btn-left"><Home size={15} /><span>概览</span></span>
         </button>
+        <button type="button" className={'nav-btn ' + (activeView === 'settings' ? 'active' : '')}
+          onClick={() => onSelectView('settings')} aria-current={activeView === 'settings' ? 'page' : undefined}>
+          <span className="nav-btn-left"><Settings size={15} /><span>设置</span></span>
+        </button>
+        {watchingCount > 0 && <span className="sidebar-monitor"><span className="engine-status-dot" />监听 {watchingCount} 个目录</span>}
 
         {showDonateCard && (
           <button type="button" className="donate-side-card" onClick={onOpenDonate}>
-            <img src={authorAvatar} alt={AUTHOR_WECHAT_NICKNAME} className="donate-side-avatar" />
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 700, color: '#9a3412' }}>
-                作者：{AUTHOR_WECHAT_NICKNAME} ☕
-              </div>
-              <div style={{ fontSize: 11, color: '#c2410c', marginTop: 2 }}>
-                微信 {AUTHOR_WECHAT_ID} · 点击扫码打赏
-              </div>
-            </div>
+            <img src={authorAvatar} alt="" className="donate-side-avatar" />
+            <span title={AUTHOR_WECHAT_NICKNAME}>支持作者</span>
           </button>
         )}
       </div>

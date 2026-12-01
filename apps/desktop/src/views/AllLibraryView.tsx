@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ChevronDown,
-  FolderInput,
   FolderPlus,
+  ListFilter,
+  Maximize,
+  Square,
+  SquareCheck,
+  ZoomIn,
+  ZoomOut,
+  FolderInput,
   LayoutGrid,
   Lock,
   Sparkles,
   Tag,
   Unlock,
   Users,
-  Wand2,
 } from 'lucide-react';
 import { api, buildThumbUrl } from '../api/client';
 import { EMPTY_GALLERY_FILTER, GalleryFilterBar } from '../components/GalleryFilterBar';
@@ -59,12 +65,16 @@ function mergeTimelineGroups(prev: TimelineGroup[], incoming: TimelineGroup[]): 
 export interface LibraryPreviewNavigation {
   assetId: string;
   previous?: AssetItem;
+  neighbors: AssetItem[];
   next?: AssetItem;
 }
 
 export type LibraryScope = 'all' | 'normal' | 'junk_suspected' | 'locked';
 
 interface AllLibraryViewProps {
+  onAddFolders: () => Promise<void>;
+  onClearQuery: () => void;
+  hasSources: boolean;
   scopeTab: LibraryScope;
   onChangeScope: (scope: LibraryScope) => void;
   onBatchTriage: (ids: string[], status: 'normal' | 'ignored') => Promise<void>;
@@ -80,7 +90,6 @@ interface AllLibraryViewProps {
   refreshToken: number;
   onBatchAssignNode: (assetIds: string[], nodeId: string) => Promise<void>;
   onOpenRenameForAssets: (assetIds: string[], scopeLabel: string) => void;
-  onOpenQuickOrganize: () => void;
   onRefreshLibrary: () => Promise<void>;
   onOpenAsset: (asset: AssetItem | null) => void;
   previewAssetId?: string;
@@ -113,20 +122,47 @@ export function AllLibraryView({
   refreshToken,
   onBatchAssignNode,
   onOpenRenameForAssets,
-  onOpenQuickOrganize,
   onRefreshLibrary,
   onOpenAsset,
   previewAssetId,
   onPreviewNavigation,
+  onAddFolders,
+  onClearQuery,
+  hasSources,
 }: AllLibraryViewProps) {
   const [granularity, setGranularity] = useState<LibraryScale>('all');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterButton = useRef<HTMLButtonElement>(null);
+  const filterPanel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!filtersOpen) return;
+    const outside = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && !filterPanel.current?.contains(target) && !filterButton.current?.contains(target)) {
+        setFiltersOpen(false);
+      }
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setFiltersOpen(false);
+        filterButton.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [filtersOpen]);
+  const [selecting, setSelecting] = useState(false);
   const [originalRatio, setOriginalRatio] = useState(false);
   const [summaries, setSummaries] = useState<LibrarySummary[]>([]);
   const drillHistory = useRef<Array<{ filter: GalleryFilterState; scale: LibraryScale; scrollTop: number; loaded: number }>>([]);
   const restoreScroll = useRef<number | null>(null);
   const restoreLoaded = useRef(0);
   const isSummary = granularity === 'year' || granularity === 'month';
-  const [thumbSize, setThumbSize] = useState(148);
+  const [thumbSize, setThumbSize] = useState(152);
   const [groups, setGroups] = useState<TimelineGroup[]>([]);
   const [total, setTotal] = useState(0);
   const [loadedCount, setLoadedCount] = useState(0);
@@ -313,7 +349,8 @@ export function AllLibraryView({
       onPreviewNavigation(null);
       return;
     }
-    onPreviewNavigation({ assetId: previewAssetId, previous: allItems[previewIndex - 1], next: allItems[previewIndex + 1] });
+    onPreviewNavigation({ assetId: previewAssetId, previous: allItems[previewIndex - 1], next: allItems[previewIndex + 1],
+      neighbors: allItems.slice(Math.max(0, previewIndex - 3), previewIndex + 4) });
     if (previewIndex === allItems.length - 1 && loadedCount < total && !loading && !loadError) void loadMore();
   }, [previewAssetId, previewIndex, allItems, onPreviewNavigation, loadedCount, total, loading, loadError, loadMore]);
   const flatNodes = useMemo(() => flattenNodes(treeRoots), [treeRoots]);
@@ -330,87 +367,66 @@ export function AllLibraryView({
     }
   };
 
-  return (
-    <div ref={scrollRootRef} className="scroll-view" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* 顶部标题与状态页签 */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 10,
-        }}
-      >
-        <div>
-          <h2 style={{ margin: 0, fontSize: 19, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <LayoutGrid size={19} color="#0071e3" />
-            <span>
-              图库 ({loadedCount < total ? `已加载 ${loadedCount} / 共 ${total}` : `${total}`} 项)
-            </span>
-          </h2>
-          <div style={{ fontSize: 12.5, color: '#6e6e73', marginTop: 3 }}>
-            一站式浏览全部已导入图片与内容，支持按年/月/日、设备、目录源、标签与锁定状态精确筛选及批量管理。
-          </div>
-        </div>
+  const chooseScale = (scale: LibraryScale) => {
+    if (scale === granularity) return;
+    drillHistory.current = [];
+    setGranularity(scale);
+    onChangeFilter({ ...filter, year: 'all', yearMonth: 'all', day: 'all' });
+  };
+  const filterCount = Number(Boolean(filter.sourceId)) + Number(Boolean(filter.device))
+    + Number(filter.mediaKind !== 'all') + filter.personIds.length + filter.cities.length + filter.themes.length
+    + (filter.tags?.length ?? 0) + Number(scopeTab !== 'all');
+  const periodLabel = [filter.day, filter.yearMonth, filter.year].find((value) => value && value !== 'all');
+  const zoom = (delta: number) => setThumbSize((size) => Math.max(88, Math.min(256, size + delta)));
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <div className="date-segmented-bar">
-            {(
-              [
-                ['all', '全部内容'],
-                ['normal', '正常照片'],
-                ['junk_suspected', '杂图预审'],
-                ['locked', '🔒 已锁定'],
-              ] as const
-            ).map(([val, lbl]) => (
-              <button
-                key={val}
-                type="button"
-                className={`date-seg-btn ${scopeTab === val ? 'active' : ''}`}
-                onClick={() => {
-                  setSelectedIds([]);
-                  onChangeScope(val);
-                }}
-              >
-                {lbl}
-              </button>
+  return (
+    <section className="library-screen" aria-label="照片图库">
+      <div className="library-toolbar">
+        <div className="library-toolbar-main">
+          <div className="library-toolbar-context">
+            {drillHistory.current.length > 0 && <button type="button" className="btn command-icon" onClick={goBack} aria-label="返回上一级">
+              <ArrowLeft size={17} />
+            </button>}
+            <div className="library-toolbar-caption">
+              <strong>{periodLabel || (query.trim() ? '搜索结果' : isSummary ? '按时间浏览' : '所有照片')}</strong>
+              <small>{total.toLocaleString('zh-CN')} {isSummary ? '个时段' : '张照片'}</small>
+            </div>
+          </div>
+          <div className="photos-segments" role="group" aria-label="图库时间视图">
+            {([['year', '年'], ['month', '月'], ['day', '日'], ['all', '全部']] as const).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={granularity === value}
+                onClick={() => chooseScale(value)}>{label}</button>
             ))}
           </div>
-
-          <button type="button" className="btn btn-primary" onClick={onOpenQuickOrganize}
-            title="在整理窗口里选择操作范围">
-            <Wand2 size={14} />
-            范围一键整理
-          </button>
+          <div className="library-toolbar-tools">
+            {!isSummary && <div className="library-zoom" aria-label="缩略图大小">
+              <button type="button" className="btn command-icon" onClick={() => zoom(-8)} disabled={thumbSize <= 88} aria-label="缩小缩略图"><ZoomOut size={16} /></button>
+              <input type="range" min={88} max={256} step={8} value={thumbSize} aria-label="缩略图大小"
+                onChange={(event) => setThumbSize(Number(event.target.value))} />
+              <button type="button" className="btn command-icon" onClick={() => zoom(8)} disabled={thumbSize >= 256} aria-label="放大缩略图"><ZoomIn size={16} /></button>
+            </div>}
+            {!isSummary && <button type="button" className="btn command-icon" aria-pressed={originalRatio}
+              aria-label={originalRatio ? '切换为正方形' : '切换为原始比例'} title={originalRatio ? '切换为正方形' : '切换为原始比例'}
+              onClick={() => setOriginalRatio(!originalRatio)}>{originalRatio ? <Maximize size={17} /> : <Square size={17} />}</button>}
+            <button type="button" className="btn library-label-tool" aria-expanded={filtersOpen} ref={filterButton}
+              onClick={() => setFiltersOpen(!filtersOpen)}><ListFilter size={16} /><span>筛选{filterCount ? ' ' + filterCount : ''}</span></button>
+            {!isSummary && loadedCount > 0 && <button type="button" className="btn library-label-tool" aria-pressed={selecting}
+              onClick={() => { setSelecting(!selecting); if (selecting) setSelectedIds([]); }}>
+              <SquareCheck size={16} /><span>{selecting ? '完成' : '选择'}</span>
+            </button>}
+          </div>
         </div>
-      </div>
-
-      {drillHistory.current.length > 0 && (
-        <div className="library-breadcrumb">
-          <button type="button" className="btn" onClick={goBack}>返回上一级</button>
-          <span>{filter.day !== 'all' && filter.day || filter.yearMonth !== 'all' && filter.yearMonth || filter.year}</span>
-        </div>
-      )}
-      <GalleryFilterBar
-        facets={facets}
-        filter={filter}
-        onChangeFilter={(next) => {
-          drillHistory.current = [];
-          onChangeFilter(next.year !== filter.year || next.yearMonth !== filter.yearMonth ? { ...next, day: 'all' } : next);
-        }}
-        thumbSize={thumbSize}
-        onThumbSizeChange={setThumbSize}
-        granularity={granularity}
-        onGranularityChange={(scale) => {
-          if (scale === granularity) return;
-          drillHistory.current = [];
-          setGranularity(scale);
-          onChangeFilter({ ...filter, year: 'all', yearMonth: 'all', day: 'all' });
-        }}
-        originalRatio={originalRatio}
-        onOriginalRatioChange={setOriginalRatio}
-      />
+        {filtersOpen && <div className="library-filters-panel" ref={filterPanel}>
+          <label className="library-scope-label">照片范围
+            <select className="gf-select" value={scopeTab} onChange={(event) => onChangeScope(event.target.value as LibraryScope)}>
+              <option value="all">全部内容</option><option value="normal">正常照片</option>
+              <option value="junk_suspected">杂图预审</option><option value="locked">已锁定</option>
+            </select>
+          </label>
+          <GalleryFilterBar facets={facets} filter={filter} onChangeFilter={(next) => {
+            drillHistory.current = [];
+            onChangeFilter(next.year !== filter.year || next.yearMonth !== filter.yearMonth ? { ...next, day: 'all' } : next);
+          }} />
 
       {/* 标签快速筛选项（涵盖常用及预设标签） */}
       {tagCatalog.length > 0 && (
@@ -451,6 +467,10 @@ export function AllLibraryView({
         </div>
       )}
 
+        </div>}
+      </div>
+      <div ref={scrollRootRef} className="scroll-view library-scroll">
+
       {notice && (
         <div
           style={{
@@ -473,8 +493,9 @@ export function AllLibraryView({
       )}
 
       {/* 批量管理操作工具条 */}
-      {allItems.length > 0 && (
+      {selecting && allItems.length > 0 && (
         <div
+          className="library-selection"
           style={{
             background: '#fff',
             borderRadius: 12,
@@ -688,29 +709,34 @@ export function AllLibraryView({
       {loading && loadedCount === 0 ? (
         <div className="empty-state">正在加载全库照片...</div>
       ) : loadedCount === 0 ? (
-        <div className="empty-state" style={{ background: '#fff', borderRadius: 14, border: '1px solid rgba(0,0,0,0.08)' }}>
-          <LayoutGrid size={36} color="#94a3b8" />
-          <div style={{ fontWeight: 700, fontSize: 15 }}>没有符合当前筛选条件的内容</div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
+        <div className="library-empty">
+          <LayoutGrid size={32} strokeWidth={1.4} />
+          <h2>{hasSources ? '没有符合条件的照片' : '添加你的照片目录'}</h2>
+          {hasSources ? (
+            <button type="button" className="btn" onClick={() => {
+              drillHistory.current = [];
+              onClearQuery();
               onChangeScope('all');
               onChangeFilter(EMPTY_GALLERY_FILTER);
-            }}
-          >
-            重置所有筛选查看全库
-          </button>
+            }}>清除筛选</button>
+          ) : (
+            <button type="button" className="btn command-import" onClick={() => void onAddFolders()}>
+              <FolderPlus size={16} /> 导入本地目录
+            </button>
+          )}
         </div>
       ) : (
         <>
           {isSummary ? (
-            <div className="library-period-grid">
+            <div className="library-period-grid" data-scale={granularity}>
               {summaries.map((period) => (
                 <button type="button" className="library-period" key={period.key}
                   onClick={() => drill(period.key, granularity)}>
                   <img src={buildThumbUrl(period.cover_id)} alt="" loading="lazy" decoding="async" />
-                  <span><b>{period.label}</b><small>{period.count} 项</small></span>
+                  <span>
+                    <b>{granularity === 'year' ? period.key + ' 年' : Number(period.key.slice(5, 7)) + ' 月'}</b>
+                    <small>{granularity === 'month' ? period.key.slice(0, 4) + ' 年 · ' : ''}{period.count} 张照片</small>
+                  </span>
                 </button>
               ))}
             </div>
@@ -722,6 +748,7 @@ export function AllLibraryView({
               showHeadings={granularity === 'day'}
               onOpenGroup={granularity === 'day' ? (key) => drill(key, 'day') : undefined}
               scrollRoot={scrollRootRef}
+              selecting={selecting}
               selected={selectedSet}
               onToggle={toggleAsset}
               onOpen={onOpenAsset}
@@ -769,6 +796,7 @@ export function AllLibraryView({
           </div>
         </>
       )}
-    </div>
+      </div>
+    </section>
   );
 }

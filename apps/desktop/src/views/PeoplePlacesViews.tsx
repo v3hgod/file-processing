@@ -1,6 +1,7 @@
 import { PlacesMap } from './PlacesMap';
 import { useCallback, useEffect, useState } from 'react';
 import {
+  ChevronRight,
   ArrowLeft,
   Check,
   CheckSquare,
@@ -778,128 +779,94 @@ export function PeopleView({
 
 interface PlacesViewProps {
   gpsTotal: number;
-  onOpenAsset: (asset: AssetItem) => void;
+  onOpenAsset: (asset: AssetItem, neighbors: AssetItem[]) => void;
   places: PlaceStat[];
   query?: string;
   onFilterByCity: (city: string) => void;
   onOpenRenameCity?: (city: string, count: number) => void;
 }
 
+function placeName(place: PlaceStat) {
+  return place.filter_city || place.label;
+}
+
 export function PlacesView({
-  gpsTotal,
-  onOpenAsset,
-  places,
-  query = '',
-  onFilterByCity,
-  onOpenRenameCity,
+  gpsTotal, onOpenAsset, places, query = '', onFilterByCity, onOpenRenameCity,
 }: PlacesViewProps) {
   const [mapMode, setMapMode] = useState(true);
   const [mapCity, setMapCity] = useState('');
-  if (places.length === 0) {
-    return (
-      <div className="empty-state">
-        <MapPin size={38} color="#94a3b8" />
-        <div style={{ fontSize: 16, fontWeight: 700, color: '#0f172a' }}>暂无含定位信息的照片</div>
-        <div style={{ maxWidth: 460, fontSize: 13, lineHeight: 1.6 }}>
-          导入包含位置信息的手机原图或相机照片后，这里会汇总各地足迹并自动以中国地级市名称聚合展示。
-        </div>
-      </div>
-    );
-  }
-
-  const cleanQ = query.trim().toLowerCase();
-  const visiblePlaces = cleanQ
-    ? places.filter((p) =>
-        `${p.label} ${p.filter_city || ''}`.toLowerCase().includes(cleanQ),
-      )
-    : places;
-
-  const selectedMapCity = visiblePlaces.length === 1
-    ? visiblePlaces[0].filter_city || visiblePlaces[0].label
-    : visiblePlaces.some((place) => (place.filter_city || place.label) === mapCity) ? mapCity : '';
+  const search = query.trim().toLowerCase();
+  const visible = places.filter((place) =>
+    [place.label, place.filter_city, place.province, place.country].filter(Boolean).join(' ').toLowerCase().includes(search));
+  const selected = visible.find((place) => placeName(place) === mapCity) ?? (search && visible.length === 1 ? visible[0] : undefined);
+  const bounds = (selected ? [selected] : visible).reduce<PlaceStat['bounds']>((current, place) => {
+    if (!place.bounds) return current;
+    if (!current) return place.bounds;
+    return { west: Math.min(current.west, place.bounds.west), east: Math.max(current.east, place.bounds.east),
+      south: Math.min(current.south, place.bounds.south), north: Math.max(current.north, place.bounds.north) };
+  }, undefined);
+  const selectedCity = selected ? placeName(selected) : '';
 
   return (
-    <div className="scroll-view places-view">
-      <div className="places-heading">
-        <h2>地点足迹 <small>{gpsTotal} 张含定位照片</small></h2>
-        <div className="date-segmented-bar">
-          <button className="date-seg-btn" type="button" aria-pressed={mapMode} onClick={() => setMapMode(true)}>离线地图</button>
-          <button className="date-seg-btn" type="button" aria-pressed={!mapMode} onClick={() => setMapMode(false)}>地点列表</button>
+    <section className="scroll-view places-view atlas-view" aria-label="地点足迹">
+      <div className="atlas-heading">
+        <div><h1>照片地图</h1><p>{places.length.toLocaleString('zh-CN')} 个地点 · {gpsTotal.toLocaleString('zh-CN')} 张带位置的照片</p></div>
+        <div className="photos-segments" aria-label="地点视图">
+          <button type="button" aria-pressed={mapMode} onClick={() => setMapMode(true)}>地图</button>
+          <button type="button" aria-pressed={!mapMode} onClick={() => setMapMode(false)}>地点列表</button>
         </div>
-        {mapMode && visiblePlaces.length > 1 && <select aria-label="地图地点" value={selectedMapCity} onChange={(event) => setMapCity(event.target.value)}>
-          <option value="">全部地点</option>
-          {visiblePlaces.map((place) => {
-            const city = place.filter_city || place.label;
-            return <option key={city} value={city}>{city}</option>;
-          })}
-        </select>}
       </div>
 
-      {visiblePlaces.length === 0 ? (
-        <div className="empty-state" style={{ height: 220 }}>
-          <div style={{ fontWeight: 600 }}>未找到匹配“{query}”的地级市足迹</div>
+      {visible.length === 0 ? (
+        <div className="library-empty">
+          <MapPin size={32} strokeWidth={1.4} />
+          <h2>{search ? '没有匹配的地点' : '暂无带位置信息的照片'}</h2>
+          {!search && <p>导入带 GPS 信息的原始照片后，拍摄地点会出现在地图上。</p>}
         </div>
       ) : mapMode ? (
-        <PlacesMap key={selectedMapCity} city={selectedMapCity} onOpen={onOpenAsset} />
-      ) : (
-        <div className="cards-grid">
-          {visiblePlaces.map((place) => (
-            <div
-              key={`${place.filter_city}-${place.label}`}
-              className="album-card"
-              onClick={() => onFilterByCity(place.filter_city || place.label)}
-            >
-              {place.cover_asset_id ? (
-                <img
-                  className="album-cover"
-                  src={buildThumbUrl(place.cover_asset_id)}
-                  alt={place.label}
-                />
-              ) : (
-                <div className="album-cover" />
-              )}
-              <div className="album-body">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                  <div style={{ fontWeight: 700, fontSize: 14.5, color: '#1d1d1f' }}>
-                    {place.filter_city || place.label}
-                  </div>
-                  <span
-                    style={{
-                      fontSize: 10.5,
-                      padding: '2px 7px',
-                      borderRadius: 999,
-                      background: '#eef6ff',
-                      color: '#0071e3',
-                      fontWeight: 600,
-                    }}
-                  >
-                    地级市
-                  </span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 6, gap: 6 }}>
-                  <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                    {place.asset_count} 张照片
-                  </span>
-                  {onOpenRenameCity && (
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ height: 24, fontSize: 11, padding: '0 8px' }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenRenameCity(place.filter_city || place.label, place.asset_count);
-                      }}
-                    >
-                      <Sparkles size={11} />
-                      命名
-                    </button>
-                  )}
-                </div>
-              </div>
+        <div className="atlas-workspace">
+          <PlacesMap key={selectedCity || search} city={selectedCity} search={search} bounds={bounds} onOpen={onOpenAsset} />
+          <aside className="atlas-rail" aria-label="拍摄地点">
+            <div className="atlas-rail-header">
+              <h2>地点</h2><small>{visible.length} 个</small>
             </div>
-          ))}
+            <div className="atlas-rail-list">
+              <button type="button" className="atlas-place-link" aria-pressed={!selectedCity} onClick={() => setMapCity('')}>
+                <span className="atlas-place-symbol"><MapPin size={18} /></span>
+                <span><b>全部地点</b><small>{visible.reduce((sum, place) => sum + place.asset_count, 0).toLocaleString('zh-CN')} 张照片</small></span>
+              </button>
+              {visible.map((place) => (
+                <button type="button" className="atlas-place-link" key={placeName(place)} aria-pressed={selectedCity === placeName(place)}
+                  onClick={() => setMapCity(placeName(place))}>
+                  {place.cover_asset_id ? <img src={buildThumbUrl(place.cover_asset_id)} alt="" loading="lazy" />
+                    : <span className="atlas-place-symbol"><MapPin size={17} /></span>}
+                  <span><b>{placeName(place)}</b>
+                    <small>{place.asset_count.toLocaleString('zh-CN')} 张{place.province && place.province !== placeName(place) ? ' · ' + place.province : ''}</small></span>
+                  <ChevronRight size={15} />
+                </button>
+              ))}
+            </div>
+            {selected && <div className="atlas-rail-footer">
+              <button type="button" className="btn" onClick={() => onFilterByCity(selectedCity)}>在图库查看</button>
+              {onOpenRenameCity && <button type="button" className="btn" onClick={() => onOpenRenameCity(selectedCity, selected.asset_count)}>规则命名</button>}
+            </div>}
+          </aside>
+        </div>
+      ) : (
+        <div className="atlas-place-gallery">
+          {visible.map((place) => <article key={placeName(place)}>
+            <button type="button" className="atlas-location-card" onClick={() => onFilterByCity(placeName(place))}>
+              {place.cover_asset_id ? <img src={buildThumbUrl(place.cover_asset_id)} alt="" loading="lazy" />
+                : <span className="atlas-place-symbol"><MapPin size={20} /></span>}
+              <span><strong>{placeName(place)}</strong><small>{place.asset_count} 张照片</small></span>
+            </button>
+            <footer>
+              <button type="button" className="btn" onClick={() => { setMapCity(placeName(place)); setMapMode(true); }}>在地图查看</button>
+              {onOpenRenameCity && <button type="button" className="btn" onClick={() => onOpenRenameCity(placeName(place), place.asset_count)}>规则命名</button>}
+            </footer>
+          </article>)}
         </div>
       )}
-    </div>
+    </section>
   );
 }
