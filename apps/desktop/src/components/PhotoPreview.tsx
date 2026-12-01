@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { FolderSearch, ImageOff } from 'lucide-react';
 import { api, buildPreviewUrl, buildThumbUrl } from '../api/client';
 import type { AssetItem, OcrResult } from '../types/api';
+import { QUICK_LOOK_DURATION, thumbnailFrame, type PhotoOrigin } from './quickLookMotion';
 
 type ImageStatus = 'loading' | 'ready' | 'failed';
 
@@ -14,12 +15,17 @@ function revealAfterDecode(image: HTMLImageElement, setStatus: (status: ImageSta
   );
 }
 
-export function PhotoPreview({ asset, children, interactive = false, hasFilmstrip = false }: {
+export function PhotoPreview({ asset, children, interactive = false, hasFilmstrip = false, launchOrigin, returnTo, onReturned }: {
   asset: AssetItem; children?: ReactNode; interactive?: boolean; hasFilmstrip?: boolean;
+  launchOrigin?: PhotoOrigin; returnTo?: PhotoOrigin | null; onReturned?: () => void;
 }) {
   const [thumbnail, setThumbnail] = useState<ImageStatus>('loading');
   const [preview, setPreview] = useState<ImageStatus>('loading');
   const surface = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLDivElement>(null);
+  const plane = useRef<HTMLDivElement>(null);
+  const movement = useRef<Animation | null>(null);
+  const launched = useRef(false);
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [thumbSize, setThumbSize] = useState<{ width: number; height: number }>();
@@ -29,20 +35,59 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
   const [ocr, setOcr] = useState<OcrResult | null>(null);
   const [feedback, setFeedback] = useState('');
   const imageSize = previewSize ?? thumbSize ?? { width: asset.width || 4, height: asset.height || 3 };
-  const reserved = interactive ? (hasFilmstrip ? 160 : 96) : 0;
-  const fit = Math.min(viewport.width / imageSize.width, Math.max(0, viewport.height - reserved) / imageSize.height);
+  const reserved = interactive ? (hasFilmstrip ? 182 : 116) : 0;
+  const maxWidth = viewport.width * (interactive ? 0.86 : 1);
+  const fit = Math.min(maxWidth / imageSize.width, Math.max(0, viewport.height - reserved) / imageSize.height);
   const width = fit * imageSize.width;
   const height = fit * imageSize.height;
   const bothFailed = thumbnail === 'failed' && preview === 'failed';
   const isLoading = thumbnail !== 'ready' && preview !== 'ready' && !bothFailed;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = surface.current;
     if (!element) return;
-    const observer = new ResizeObserver(() => setViewport({ width: element.clientWidth, height: element.clientHeight }));
+    const updateSize = () => setViewport((old) => {
+      const next = { width: element.clientWidth, height: element.clientHeight };
+      return old.width === next.width && old.height === next.height ? old : next;
+    });
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+
+  useLayoutEffect(() => {
+    if (!launchOrigin || launched.current || returnTo !== undefined || isLoading || bothFailed
+      || !frame.current || !plane.current || width <= 0 || height <= 0) return;
+    launched.current = true;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    movement.current = plane.current.animate([
+      thumbnailFrame(frame.current.getBoundingClientRect(), launchOrigin),
+      { transform: 'translate(0px, 0px) scale(1)', clipPath: 'inset(0px round 8px)' },
+    ], { duration: QUICK_LOOK_DURATION, easing: 'cubic-bezier(.2,.8,.25,1)' });
+  }, [launchOrigin, returnTo, isLoading, bothFailed, width, height]);
+
+  useLayoutEffect(() => {
+    if (returnTo === undefined || !onReturned) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const element = plane.current;
+    const targetFrame = frame.current?.getBoundingClientRect();
+    if (element && targetFrame && targetFrame.width > 0 && targetFrame.height > 0 && !reduced) {
+      const computed = getComputedStyle(element);
+      const from = { transform: computed.transform, opacity: computed.opacity,
+        clipPath: computed.clipPath === 'none' ? 'inset(0px round 8px)' : computed.clipPath };
+      movement.current?.cancel();
+      const hasPhoto = element.querySelector('[data-ready="true"]');
+      const to = returnTo && hasPhoto ? thumbnailFrame(targetFrame, returnTo) : { ...from, opacity: 0 };
+      movement.current = element.animate([from, to], {
+        duration: QUICK_LOOK_DURATION, easing: 'cubic-bezier(.4,0,.6,1)', fill: 'forwards',
+      });
+    }
+    const timer = window.setTimeout(onReturned, reduced ? 0 : QUICK_LOOK_DURATION);
+    return () => window.clearTimeout(timer);
+  }, [returnTo, onReturned]);
+
+  useLayoutEffect(() => () => movement.current?.cancel(), []);
 
   useEffect(() => {
     if (!showText) return;
@@ -68,6 +113,7 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
     const element = surface.current;
     if (!element || !interactive) return;
     const wheel = (event: WheelEvent) => {
+      if (!(event.target instanceof Node) || !plane.current?.contains(event.target)) return;
       event.preventDefault();
       const bounds = element.getBoundingClientRect();
       zoomAt(event.clientX - bounds.left - bounds.width / 2, event.clientY - bounds.top - bounds.height / 2,
@@ -88,7 +134,8 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
     <div className="modal-preview" data-filmstrip={hasFilmstrip} ref={surface}
       onPointerDown={(event) => {
         if (!interactive || transform.zoom === 1 || event.button !== 0 ||
-          (event.target as HTMLElement).closest('button, [data-ocr-line]')) return;
+          !(event.target instanceof Element) || !plane.current?.contains(event.target) ||
+          event.target.closest('button, [data-ocr-line]')) return;
         event.currentTarget.setPointerCapture(event.pointerId);
         drag.current = { x: event.clientX, y: event.clientY, left: transform.x, top: transform.y };
       }}
@@ -99,7 +146,8 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
       }}
       onLostPointerCapture={() => { drag.current = null; }}
       onDoubleClick={(event) => {
-        if (!interactive || (event.target as HTMLElement).closest('button, [data-ocr-line]')) return;
+        if (!interactive || !(event.target instanceof Element) || !plane.current?.contains(event.target) ||
+          event.target.closest('button, [data-ocr-line]')) return;
         if (transform.zoom > 1) setTransform({ zoom: 1, x: 0, y: 0 });
         else {
           const bounds = event.currentTarget.getBoundingClientRect();
@@ -107,7 +155,8 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
         }
       }}
     >
-      <div className="photo-preview-plane" style={{ width, height,
+      <div className="photo-preview-frame" ref={frame} style={{ width, height }}>
+      <div className="photo-preview-plane" ref={plane} style={{
         transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.zoom})` }}>
       {preview !== 'ready' && thumbnail !== 'failed' && (
         <img
@@ -150,6 +199,7 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
           {text}
         </span>;
       })}
+      </div>
       </div>
       {isLoading && <p className="modal-preview-status" role="status">正在加载照片…</p>}
       {preview === 'failed' && thumbnail === 'ready' && (

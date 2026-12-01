@@ -219,7 +219,8 @@ export function PlacesMap({ city, search, bounds, onOpen }: Props) {
           </header>
           {drawerStatus && <p role="status">{drawerStatus}</p>}
           <div className="places-drawer-photos">
-            {photos.map((asset) => <button type="button" key={asset.id} title={asset.file_name} onClick={() => onOpen(asset, photos)}>
+            {photos.map((asset) => <button type="button" key={asset.id} data-asset-id={asset.id}
+              title={asset.file_name} onClick={() => onOpen(asset, photos)}>
               <img src={buildThumbUrl(asset.id)} alt={asset.file_name} loading="lazy" />
             </button>)}
           </div>

@@ -22,6 +22,7 @@ import type { ActiveView, MediaSource } from '../types/api';
 import { AUTHOR_WECHAT_NICKNAME } from './DonateModal';
 
 interface SidebarProps {
+  backgroundInert?: boolean;
   activeView: ActiveView;
   collapsed: boolean;
   onSelectView: (view: ActiveView) => void;
@@ -49,6 +50,7 @@ interface NavItemConfig {
 }
 
 export function Sidebar({
+  backgroundInert,
   activeView,
   collapsed,
   onSelectView,
@@ -84,7 +86,7 @@ export function Sidebar({
   const watchingCount = sources.filter((source) => source.watch_enabled).length;
 
   return (
-    <aside id="main-sidebar" className="sidebar" hidden={collapsed}>
+    <aside id="main-sidebar" className="sidebar" hidden={collapsed} inert={backgroundInert}>
       <div className="brand-block">
         <div className="brand-box">
           <div className="brand-badge">

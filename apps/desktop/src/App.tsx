@@ -6,6 +6,7 @@ import { EMPTY_GALLERY_FILTER } from './components/GalleryFilterBar';
 import { HelpTriageModal } from './components/HelpTriageModal';
 import { OneClickOrganizeModal } from './components/OneClickOrganizeModal';
 import { PhotoModal } from './components/PhotoModal';
+import { findPhotoOrigin, type PhotoOrigin } from './components/quickLookMotion';
 import { RenameModal } from './components/RenameModal';
 import { SearchBar } from './components/SearchBar';
 import { Sidebar } from './components/Sidebar';
@@ -204,17 +205,19 @@ export function App() {
   } | null>(null);
 
   const [activeAsset, setActiveAsset] = useState<AssetItem | null>(null);
+  const [previewLaunch, setPreviewLaunch] = useState<{ assetId: string; origin?: PhotoOrigin } | null>(null);
   const [previewInfo, setPreviewInfo] = useState(false);
   const [previewSequence, setPreviewSequence] = useState<AssetItem[]>([]);
   const focusBeforePreview = useRef<HTMLElement | null>(null);
   const closePhoto = useCallback(() => {
     setActiveAsset(null);
+    setPreviewLaunch(null);
     setPreviewInfo(false);
     setPreviewSequence([]);
     const previous = focusBeforePreview.current;
     focusBeforePreview.current = null;
     requestAnimationFrame(() => {
-      if (previous?.isConnected) previous.focus();
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
     });
   }, []);
   const openPhoto = useCallback((asset: AssetItem | null) => {
@@ -222,8 +225,13 @@ export function App() {
     if (!focusBeforePreview.current && document.activeElement instanceof HTMLElement) {
       focusBeforePreview.current = document.activeElement;
     }
+    setPreviewLaunch({ assetId: asset.id, origin: findPhotoOrigin(asset.id) });
     setActiveAsset(asset);
   }, [closePhoto]);
+  const navigatePhoto = useCallback((asset: AssetItem) => {
+    setPreviewLaunch(null);
+    setActiveAsset(asset);
+  }, []);
   const [libraryPreview, setLibraryPreview] = useState<LibraryPreviewNavigation | null>(null);
   const [manualFolderModal, setManualFolderModal] = useState(false);
   const [manualFolderPath, setManualFolderPath] = useState('');
@@ -569,6 +577,7 @@ export function App() {
   return (
     <div className="app-shell" data-view={activeView} data-sidebar-collapsed={sidebarCollapsed}>
       <Sidebar
+        backgroundInert={Boolean(activeAsset)}
         collapsed={sidebarCollapsed}
         activeView={activeView}
         onSelectView={(view) => {
@@ -607,7 +616,7 @@ export function App() {
         onOpenDonate={() => setDonateModalOpen(true)}
       />
 
-      <main className="main-area">
+      <main className="main-area" inert={Boolean(activeAsset)}>
         <SearchBar
           sidebarCollapsed={sidebarCollapsed}
           onToggleSidebar={() => setSidebarCollapsed((collapsed) => !collapsed)}
@@ -969,12 +978,14 @@ export function App() {
         key={activeAsset?.id}
         immersive={activeView === 'library' || activeView === 'places' || activeView === 'albums'}
         asset={activeAsset}
+        entering={previewLaunch?.assetId === activeAsset?.id}
+        launchOrigin={previewLaunch?.origin}
         previous={previewNavigation?.previous}
         next={previewNavigation?.next}
         neighbors={previewNavigation?.neighbors}
         inspectorOpen={previewInfo}
         onToggleInspector={() => setPreviewInfo((visible) => !visible)}
-        onNavigate={setActiveAsset}
+        onNavigate={navigatePhoto}
         nodes={treeRoots}
         tagCatalog={tagCatalog}
         albums={albums}

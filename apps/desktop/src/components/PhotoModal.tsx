@@ -1,13 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, FolderPlus, FolderSearch, Info, Lock, Plus, Tag, Unlock, Users, X } from 'lucide-react';
 import { api, buildPreviewUrl, buildThumbUrl } from '../api/client';
 import type { AlbumItem, AssetItem, PersonItem, TagDefinition, TaxonomyNode } from '../types/api';
 import { PhotoPreview } from './PhotoPreview';
 import { OfflineMap } from './OfflineMap';
+import { findPhotoOrigin, type PhotoOrigin } from './quickLookMotion';
 
 interface PhotoModalProps {
   asset: AssetItem | null;
   immersive?: boolean;
+  entering?: boolean;
+  launchOrigin?: PhotoOrigin;
   previous?: AssetItem;
   next?: AssetItem;
   neighbors?: AssetItem[];
@@ -39,6 +42,8 @@ function flattenNodes(roots: TaxonomyNode[]): Array<{ id: string; label: string 
 export function PhotoModal({
   asset,
   immersive = false,
+  entering = false,
+  launchOrigin,
   previous,
   next,
   neighbors = [],
@@ -61,10 +66,19 @@ export function PhotoModal({
   const [targetPersonId, setTargetPersonId] = useState('');
   const [isLockedLocal, setIsLockedLocal] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [returnTo, setReturnTo] = useState<PhotoOrigin | null>();
   const dialog = useRef<HTMLDivElement>(null);
   const id = asset?.id;
+  const closing = returnTo !== undefined;
+  const close = useCallback(() => {
+    if (!immersive || !id) {
+      onClose();
+    } else if (!closing) {
+      setReturnTo(findPhotoOrigin(id) ?? null);
+    }
+  }, [immersive, id, closing, onClose]);
   useEffect(() => {
-    if (immersive && id) dialog.current?.focus();
+    if (immersive && id) dialog.current?.focus({ preventScroll: true });
   }, [immersive, id]);
 
   useEffect(() => {
@@ -97,11 +111,35 @@ export function PhotoModal({
   }, [previousUrl, nextUrl]);
 
   useEffect(() => {
-    if (!asset) return;
+    if (!asset || closing) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
-      if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]')) return;
-      if (event.key !== 'Escape' && window.getSelection()?.toString()) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        close();
+        return;
+      }
+      const target = event.target instanceof Element ? event.target : null;
+      if (event.key === 'Tab' && immersive && dialog.current) {
+        const items = dialog.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled)');
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (event.shiftKey && (target === first || target === dialog.current) && last) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && target === last && first) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
+      if (target?.closest('input, textarea, select, [contenteditable]')) return;
+      if (immersive && event.key === ' ' && !target?.closest('button, a, [role="button"]')) {
+        event.preventDefault();
+        if (!event.repeat) close();
+        return;
+      }
+      if (window.getSelection()?.toString()) return;
       const neighbor = event.key === 'ArrowLeft' ? previous : event.key === 'ArrowRight' ? next : undefined;
       if (neighbor && onNavigate) {
         event.preventDefault();
@@ -109,14 +147,11 @@ export function PhotoModal({
       } else if (immersive && event.key.toLowerCase() === 'i' && !event.repeat) {
         event.preventDefault();
         onToggleInspector();
-      } else if (event.key === 'Escape' || (immersive && event.key === ' ' && event.target === dialog.current && !event.repeat)) {
-        event.preventDefault();
-        onClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [asset, previous, next, onNavigate, onClose, immersive, onToggleInspector]);
+  }, [asset, previous, next, onNavigate, close, closing, immersive, onToggleInspector]);
 
   if (!asset) return null;
   const flatOptions = flattenNodes(nodes);
@@ -155,16 +190,22 @@ export function PhotoModal({
   };
 
   return (
-    <div className={`modal-backdrop ${immersive ? 'quicklook-backdrop' : ''}`} onClick={onClose}>
+    <div className={`modal-backdrop ${immersive ? 'quicklook-backdrop' : ''}`}
+      data-entering={entering} data-closing={closing} onClick={close}>
       <div className={`modal-card ${immersive ? 'quicklook-card' : ''}`} ref={dialog}
-        aria-label={asset.file_name} aria-modal="true" role="dialog" tabIndex={-1} onClick={(e) => e.stopPropagation()}>
-        <PhotoPreview key={asset.id} asset={asset} interactive={immersive} hasFilmstrip={immersive && neighbors.length > 1}>
+        aria-label={asset.file_name} aria-modal="true" role="dialog" tabIndex={-1} inert={closing}
+        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(event) => {
+          if (immersive && event.target instanceof Element && event.target.closest('button')) event.preventDefault();
+        }}>
+        <PhotoPreview key={asset.id} asset={asset} interactive={immersive} hasFilmstrip={immersive && neighbors.length > 1}
+          launchOrigin={immersive ? launchOrigin : undefined} returnTo={returnTo} onReturned={onClose}>
           {immersive && <div className="quicklook-header">
             <span title={asset.file_name}>{asset.file_name}</span>
             <button type="button" className="btn" aria-pressed={inspectorOpen} onClick={onToggleInspector}>
               <Info size={16} /> 信息
             </button>
-            <button type="button" className="btn" aria-label="关闭照片预览" onClick={onClose}><X size={17} /></button>
+            <button type="button" className="btn" aria-label="关闭照片预览" onClick={close}><X size={17} /></button>
           </div>}
           {onNavigate && (previous || next) && (
             <div className="modal-preview-navigation">
@@ -201,7 +242,7 @@ export function PhotoModal({
             </button>
             <button
               type="button"
-              onClick={onClose}
+              onClick={close}
               style={{ border: 'none', background: 'transparent', cursor: 'pointer' }}
             >
               <X size={18} />

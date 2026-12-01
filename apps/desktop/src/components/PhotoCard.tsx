@@ -35,12 +35,15 @@ export const PhotoCard = memo(function PhotoCard({
         e.dataTransfer.setData('application/x-asset-id', asset.id);
         e.dataTransfer.effectAllowed = 'move';
       }}
-      onClick={() => {
+      onClick={(event) => {
         if (selectOnClick) {
           onToggleCheck?.(asset.id);
           return;
         }
-        if (quickLook) return;
+        if (quickLook) {
+          event.currentTarget.focus({ preventScroll: true });
+          return;
+        }
         if (selectable && onToggleCheck && checked) {
           onToggleCheck(asset.id);
           return;
@@ -53,6 +56,7 @@ export const PhotoCard = memo(function PhotoCard({
       onKeyDown={(event) => {
         if (quickLook && event.target === event.currentTarget && (event.key === ' ' || event.key === 'Enter')) {
           event.preventDefault();
+          if (event.repeat) return;
           if (selectOnClick && event.key === ' ') onToggleCheck?.(asset.id);
           else onSelect(asset);
         }
