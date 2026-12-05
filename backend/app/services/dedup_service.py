@@ -250,10 +250,13 @@ def auto_dedup_execute(
                 raise ValueError("安全拦截：同一重复组至少必须保留 1 张照片，禁止全部删除")
             candidate_pairs.append((aid, d["keep_id"], "manual"))
     else:
+        protected_ids = {row[0] for row in conn.execute(
+            "SELECT photo_id FROM live_photo_pairs UNION SELECT id FROM assets WHERE media_type = 'video'"
+        )}
         for grp in groups_data["exact_groups"]:
             keep_id = grp["recommended_keep_id"]
             for it in grp["items"]:
-                if it["id"] != keep_id:
+                if it["id"] != keep_id and it["id"] not in protected_ids:
                     candidate_pairs.append((it["id"], keep_id, "exact_sha256"))
         if scope == "exact_and_high_burst":
             for grp in groups_data["similar_groups"]:
@@ -261,7 +264,7 @@ def auto_dedup_execute(
                     continue
                 keep_id = grp["recommended_keep_id"]
                 for it in grp["items"]:
-                    if it["id"] != keep_id:
+                    if it["id"] != keep_id and it["id"] not in protected_ids:
                         candidate_pairs.append((it["id"], keep_id, "high_burst"))
 
     if not candidate_pairs:

@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { Lock } from 'lucide-react';
+import { CircleDot, Film, Lock } from 'lucide-react';
 import { buildThumbUrl } from '../api/client';
 import type { AssetItem } from '../types/api';
 
@@ -24,6 +24,7 @@ export const PhotoCard = memo(function PhotoCard({
 }: PhotoCardProps) {
   const isJunk = asset.triage_status === 'junk_suspected' || asset.triage_status === 'junk_confirmed';
   const isLocked = Boolean(asset.is_locked || asset.source_locked);
+  const seconds = Math.floor((asset.duration_ms ?? 0) / 1000);
 
   return (
     <div
@@ -64,6 +65,9 @@ export const PhotoCard = memo(function PhotoCard({
       title={`${asset.file_name}\n${asset.current_path}${isLocked ? '\n🔒 已锁定保护：只新增不删减、不调整' : '\n提示：可拖拽到左侧脑图节点修改分类'}`}
     >
       <img src={buildThumbUrl(asset.id)} alt={asset.file_name} loading="lazy" decoding="async" />
+      {asset.live_video && <span className="photo-media-badge"><CircleDot size={13} />实况</span>}
+      {asset.media_type === 'video' && <span className="photo-media-badge"><Film size={13} />
+        {seconds ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : '视频'}</span>}
 
       {isLocked && (
         <span

@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from app.db.fts_sync import build_fts_match_query, sync_asset_fts
 from app.db.session import get_db_connection
 from app.plugins.base import AssetInput
-from app.plugins.photo.fast_meta import PhotoAnalyzerPlugin
+from app.plugins.video import playable_video
 from app.services.events import event_bus
 from app.services.taxonomy_service import get_descendant_ids
 
@@ -79,7 +79,14 @@ def query_assets_shared(
         "LEFT JOIN photo_details pd ON pd.asset_id = a.id",
         "LEFT JOIN taxonomy_nodes tn ON tn.id = a.primary_node_id",
         "LEFT JOIN media_sources ms ON ms.id = a.source_id",
+        "LEFT JOIN live_photo_pairs lp ON lp.photo_id = a.id",
+        "LEFT JOIN assets live_video ON live_video.id = lp.video_id AND live_video.is_missing = 0",
     ]
+
+    if asset_ids_filter is None and media_kind != "video":
+        where.append("""NOT EXISTS (SELECT 1 FROM live_photo_pairs paired
+                      JOIN assets still ON still.id = paired.photo_id AND still.is_missing = 0
+                      WHERE paired.video_id = a.id)""")
 
     if asset_ids_filter is not None:
         if len(asset_ids_filter) == 0:
@@ -132,12 +139,16 @@ def query_assets_shared(
             )
         elif media_kind == "long":
             where.append(
-                "(a.width > 0 AND a.height > 0 AND (CAST(a.height AS REAL) / a.width >= 2.1 OR CAST(a.width AS REAL) / a.height >= 2.4))"
+                "(a.media_type = 'photo' AND a.width > 0 AND a.height > 0 AND (CAST(a.height AS REAL) / a.width >= 2.1 OR CAST(a.width AS REAL) / a.height >= 2.4))"
             )
         elif media_kind == "animated":
             where.append("LOWER(a.extension) IN ('.gif', '.webp')")
         elif media_kind == "photo":
-            where.append("COALESCE(pd.is_screenshot, 0) = 0")
+            where.append("a.media_type = 'photo' AND COALESCE(pd.is_screenshot, 0) = 0")
+        elif media_kind == "video":
+            where.append("a.media_type = 'video'")
+        elif media_kind == "live_photo":
+            where.append("live_video.id IS NOT NULL")
 
     if triage_status and triage_status != "all":
         if triage_status == "junk_suspected":
@@ -257,7 +268,8 @@ def query_assets_shared(
         f"""
         SELECT DISTINCT
             a.id, a.source_id, a.media_type, a.file_name, a.extension, a.current_path,
-            a.file_size, a.blur_score, a.width, a.height, a.captured_at, a.file_mtime, a.triage_status,
+            a.file_size, a.blur_score, a.width, a.height, a.duration_ms, a.captured_at, a.file_mtime, a.triage_status,
+            live_video.id AS live_video_id, live_video.file_name AS live_video_name, live_video.current_path AS live_video_path,
             a.junk_reason, a.primary_node_id, a.primary_confidence,
             a.classification_reason, a.preview_status,
             COALESCE(a.is_locked, 0) AS is_locked,
@@ -299,6 +311,9 @@ def query_assets_shared(
             "blur_score": r["blur_score"],
             "width": r["width"],
             "height": r["height"],
+            "duration_ms": r["duration_ms"],
+            "live_video": {"id": r["live_video_id"], "file_name": r["live_video_name"],
+                           "current_path": r["live_video_path"]} if r["live_video_id"] else None,
             "captured_at": r["captured_at"],
             "file_mtime": r["file_mtime"],
             "triage_status": r["triage_status"],
@@ -467,7 +482,7 @@ def get_timeline(
             """
             SELECT DISTINCT substr(COALESCE(captured_at, file_mtime), 1, 4) AS y
             FROM assets
-            WHERE is_missing = 0 AND media_type = 'photo'
+            WHERE is_missing = 0 AND media_type IN ('photo', 'video')
             ORDER BY y DESC
             """
         ).fetchall()
@@ -662,7 +677,9 @@ def get_thumbnail(asset_id: str, request: Request) -> FileResponse:
             raise HTTPException(status_code=404, detail="原始文件已丢失")
         from datetime import datetime, timezone
 
-        plugin: PhotoAnalyzerPlugin = request.app.state.photo_plugin
+        plugin = request.app.state.registry.resolve_for_path(src_path)
+        if plugin is None:
+            raise HTTPException(status_code=415, detail="不支持生成此文件的缩略图")
         thumb = plugin.generate_thumbnail(
             AssetInput(
                 asset_id=row["id"],
@@ -756,14 +773,14 @@ def get_preview_media(asset_id: str, request: Request) -> FileResponse:
     settings = request.app.state.settings
     with get_db_connection(settings.db_path) as conn:
         row = conn.execute(
-            "SELECT current_path, thumb_path FROM assets WHERE id = ?",
+            "SELECT current_path, thumb_path, media_type FROM assets WHERE id = ?",
             (asset_id,),
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="照片不存在")
 
     src = Path(row["current_path"])
-    if src.exists():
+    if src.exists() and row["media_type"] == "photo":
         sniffed = _sniff_browser_safe_mime(src)
         if not _needs_preview_transcode(src, sniffed):
             return FileResponse(
@@ -785,6 +802,22 @@ def get_preview_media(asset_id: str, request: Request) -> FileResponse:
     if thumb.exists():
         return FileResponse(thumb, media_type="image/webp")
     raise HTTPException(status_code=404, detail="文件预览不可用且原始文件不存在")
+
+
+@router.get("/api/media/{asset_id}/video")
+def get_video(asset_id: str, request: Request, compatibility: bool = False) -> FileResponse:
+    settings = request.app.state.settings
+    with get_db_connection(settings.db_path) as conn:
+        row = conn.execute(
+            "SELECT current_path FROM assets WHERE id = ? AND is_missing = 0 AND media_type = 'video'",
+            (asset_id,),
+        ).fetchone()
+    if row is None or not (path := Path(row["current_path"])).is_file():
+        raise HTTPException(status_code=404, detail="未找到视频原文件")
+    preview = playable_video(path, settings.previews_dir, asset_id, compatibility=compatibility)
+    if preview is None:
+        raise HTTPException(status_code=422, detail="暂无法生成可播放的视频预览")
+    return FileResponse(preview[0], media_type=preview[1], headers={"Cache-Control": "private, no-cache"})
 
 
 @router.get("/api/media/{asset_id}/original")

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { FolderSearch, ImageOff } from 'lucide-react';
-import { api, buildPreviewUrl, buildThumbUrl } from '../api/client';
+import { CircleDot, FolderSearch, ImageOff, Play } from 'lucide-react';
+import { api, buildPreviewUrl, buildThumbUrl, buildVideoUrl } from '../api/client';
 import type { AssetItem, OcrResult } from '../types/api';
 import { QUICK_LOOK_DURATION, thumbnailFrame, type PhotoOrigin } from './quickLookMotion';
 
@@ -32,6 +32,14 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
   const [previewSize, setPreviewSize] = useState<{ width: number; height: number }>();
   const [transform, setTransform] = useState({ zoom: 1, x: 0, y: 0 });
   const [showText, setShowText] = useState(false);
+  const videoElement = useRef<HTMLVideoElement>(null);
+  const [playingLive, setPlayingLive] = useState(false);
+  const [compatibleVideo, setCompatibleVideo] = useState(false);
+  const [videoReady, setVideoReady] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(false);
+  const standaloneVideo = asset.media_type === 'video';
+  const liveVideo = asset.live_video;
+  const video = standaloneVideo ? asset : playingLive ? liveVideo : null;
   const [ocr, setOcr] = useState<OcrResult | null>(null);
   const [feedback, setFeedback] = useState('');
   const imageSize = previewSize ?? thumbSize ?? { width: asset.width || 4, height: asset.height || 3 };
@@ -40,8 +48,8 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
   const fit = Math.min(maxWidth / imageSize.width, Math.max(0, viewport.height - reserved) / imageSize.height);
   const width = fit * imageSize.width;
   const height = fit * imageSize.height;
-  const bothFailed = thumbnail === 'failed' && preview === 'failed';
-  const isLoading = thumbnail !== 'ready' && preview !== 'ready' && !bothFailed;
+  const bothFailed = !standaloneVideo && thumbnail === 'failed' && preview === 'failed';
+  const isLoading = !standaloneVideo && thumbnail !== 'ready' && preview !== 'ready' && !bothFailed;
 
   useLayoutEffect(() => {
     const element = surface.current;
@@ -69,6 +77,7 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
 
   useLayoutEffect(() => {
     if (returnTo === undefined || !onReturned) return;
+    videoElement.current?.pause();
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const element = plane.current;
     const targetFrame = frame.current?.getBoundingClientRect();
@@ -113,7 +122,7 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
     const element = surface.current;
     if (!element || !interactive) return;
     const wheel = (event: WheelEvent) => {
-      if (!(event.target instanceof Node) || !plane.current?.contains(event.target)) return;
+      if (!(event.target instanceof Element) || !plane.current?.contains(event.target) || event.target.closest('video')) return;
       event.preventDefault();
       const bounds = element.getBoundingClientRect();
       zoomAt(event.clientX - bounds.left - bounds.width / 2, event.clientY - bounds.top - bounds.height / 2,
@@ -135,7 +144,7 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
       onPointerDown={(event) => {
         if (!interactive || transform.zoom === 1 || event.button !== 0 ||
           !(event.target instanceof Element) || !plane.current?.contains(event.target) ||
-          event.target.closest('button, [data-ocr-line]')) return;
+          event.target.closest('button, video, [data-ocr-line]')) return;
         event.currentTarget.setPointerCapture(event.pointerId);
         drag.current = { x: event.clientX, y: event.clientY, left: transform.x, top: transform.y };
       }}
@@ -147,7 +156,7 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
       onLostPointerCapture={() => { drag.current = null; }}
       onDoubleClick={(event) => {
         if (!interactive || !(event.target instanceof Element) || !plane.current?.contains(event.target) ||
-          event.target.closest('button, [data-ocr-line]')) return;
+          event.target.closest('button, video, [data-ocr-line]')) return;
         if (transform.zoom > 1) setTransform({ zoom: 1, x: 0, y: 0 });
         else {
           const bounds = event.currentTarget.getBoundingClientRect();
@@ -171,7 +180,7 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
           onError={() => setThumbnail('failed')}
         />
       )}
-      {preview !== 'failed' && (
+      {!standaloneVideo && preview !== 'failed' && (
         <img
           className="modal-preview-image"
           src={buildPreviewUrl(asset.id)}
@@ -183,7 +192,24 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
           onError={() => setPreview('failed')}
         />
       )}
-      {showText && (preview === 'ready' || thumbnail === 'ready') && ocr?.lines.map(({ text, quad }, index) => {
+      {video && !videoFailed && <video key={`${video.id}-${compatibleVideo}`} ref={videoElement}
+        className="modal-preview-image photo-motion-video" aria-label={video.file_name} data-ready="true"
+        src={buildVideoUrl(video.id, compatibleVideo)} controls autoPlay={!standaloneVideo} playsInline
+        poster={buildThumbUrl(asset.id)} preload="metadata"
+        onLoadedMetadata={(event) => {
+          if (standaloneVideo) {
+            const { videoWidth, videoHeight } = event.currentTarget;
+            if (videoWidth && videoHeight) setPreviewSize({ width: videoWidth, height: videoHeight });
+          }
+        }}
+        onCanPlay={() => setVideoReady(true)}
+        onEnded={() => { if (!standaloneVideo) setPlayingLive(false); }}
+        onError={() => {
+          setVideoReady(false);
+          if (!compatibleVideo) setCompatibleVideo(true);
+          else setVideoFailed(true);
+        }} />}
+      {!video && showText && (preview === 'ready' || thumbnail === 'ready') && ocr?.lines.map(({ text, quad }, index) => {
         if (quad.length !== 4) return null;
         const xs = quad.map(([x]) => x);
         const ys = quad.map(([, y]) => y);
@@ -201,6 +227,29 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
       })}
       </div>
       </div>
+      {liveVideo && <div className="photo-media-actions">
+        <button type="button" className="btn" aria-pressed={playingLive} onClick={() => {
+          setVideoReady(false);
+          setVideoFailed(false);
+          if (videoFailed) setCompatibleVideo(false);
+          setPlayingLive(!playingLive);
+          setTransform({ zoom: 1, x: 0, y: 0 });
+        }}>{playingLive ? <CircleDot size={15} /> : <Play size={15} />}{playingLive ? '返回实况原图' : '播放实况视频'}</button>
+        {window.organizerBridge && <>
+          <button type="button" className="btn" onClick={() => void window.organizerBridge?.revealInExplorer(asset.current_path)}>
+            <FolderSearch size={15} />定位原图
+          </button>
+          <button type="button" className="btn" onClick={() => void window.organizerBridge?.revealInExplorer(liveVideo.current_path)}>
+            <FolderSearch size={15} />定位视频文件
+          </button>
+        </>}
+      </div>}
+      {video && !videoReady && !videoFailed && <span className="photo-video-status" role="status">正在准备视频…</span>}
+      {video && videoFailed && <div className="modal-preview-status">
+        <strong role="status">暂无法在应用内播放此视频</strong>
+        {window.organizerBridge && <button type="button" className="btn"
+          onClick={() => void window.organizerBridge?.revealInExplorer(video.current_path)}><FolderSearch size={15} />定位视频文件</button>}
+      </div>}
       {isLoading && <p className="modal-preview-status" role="status">正在加载照片…</p>}
       {preview === 'failed' && thumbnail === 'ready' && (
         <span className="modal-preview-badge" role="status">正在显示缩略图</span>
@@ -222,7 +271,7 @@ export function PhotoPreview({ asset, children, interactive = false, hasFilmstri
           )}
         </div>
       )}
-      {interactive && !bothFailed && <div className="quicklook-tools">
+      {interactive && !bothFailed && !video && <div className="quicklook-tools">
         <button type="button" className="btn" onClick={() => zoomAt(0, 0, 1 / 1.25)} aria-label="缩小照片">−</button>
         <button type="button" className="btn" onClick={() => setTransform({ zoom: 1, x: 0, y: 0 })}>{Math.round(transform.zoom * 100)}%</button>
         <button type="button" className="btn" onClick={() => zoomAt(0, 0, 1.25)} aria-label="放大照片">＋</button>

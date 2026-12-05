@@ -121,7 +121,7 @@ export function PhotoModal({
       }
       const target = event.target instanceof Element ? event.target : null;
       if (event.key === 'Tab' && immersive && dialog.current) {
-        const items = dialog.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled)');
+        const items = dialog.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), video[controls]');
         const first = items[0];
         const last = items[items.length - 1];
         if (event.shiftKey && (target === first || target === dialog.current) && last) {
@@ -133,7 +133,7 @@ export function PhotoModal({
         }
         return;
       }
-      if (target?.closest('input, textarea, select, [contenteditable]')) return;
+      if (target?.closest('input, textarea, select, video, [contenteditable]')) return;
       if (immersive && event.key === ' ' && !target?.closest('button, a, [role="button"]')) {
         event.preventDefault();
         if (!event.repeat) close();

@@ -1,0 +1,111 @@
+import struct
+import time
+from pathlib import Path
+from shutil import copyfile
+from uuid import uuid4
+
+import av
+import numpy as np
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.config.settings import Settings
+from app.db.session import get_db_connection
+from app.main import create_app
+from app.services.dedup_service import auto_dedup_execute
+
+
+def write_still(path: Path, identifier: str | None = None) -> None:
+    exif = Image.Exif()
+    exif[0x010F] = "Apple"
+    if identifier:
+        value = identifier.upper().encode("ascii") + b"\0"
+        header = b"Apple iOS\0\0\1MM"
+        maker = header + struct.pack(">HHHIII", 1, 0x11, 2, len(value), 32, 0) + value
+        exif[0x8769] = {0x927C: maker}
+    Image.new("RGB", (512, 384), (145, 53, 109)).save(path, exif=exif)
+
+
+def write_video(path: Path, codec: str, identifier: str | None = None) -> None:
+    with av.open(str(path), mode="w", options={"movflags": "use_metadata_tags"}) as output:
+        if identifier:
+            output.metadata["com.apple.quicktime.content.identifier"] = identifier
+        stream = output.add_stream(codec, rate=12, options={"threads": "2", "preset": "ultrafast"})
+        stream.width, stream.height, stream.pix_fmt = 160, 96, "yuv420p"
+        audio = output.add_stream("aac", rate=48000, layout="mono")
+        for value in range(12):
+            pixels = np.full((96, 160, 3), value * 16, dtype=np.uint8)
+            output.mux(stream.encode(av.VideoFrame.from_ndarray(pixels, format="rgb24")))
+            sound = av.AudioFrame.from_ndarray(np.full((1, 4000), 0.05, dtype=np.float32), format="fltp", layout="mono")
+            sound.sample_rate = 48000
+            output.mux(audio.encode(sound))
+        output.mux(stream.encode(None))
+        output.mux(audio.encode(None))
+
+
+def scan(client: TestClient) -> None:
+    assert client.post("/api/sources/scan").status_code == 202
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        status = client.get("/api/sources/scan/status").json()
+        if not status["is_scanning"]:
+            assert status["failed"] == 0, status
+            return
+        time.sleep(0.05)
+    raise AssertionError("Scan did not complete")
+
+
+def test_scans_and_streams_live_photo_resources_and_standalone_video(tmp_path):
+    source = tmp_path / "camera"
+    source.mkdir()
+    settings = Settings(data_dir=tmp_path / "data", sidecar_token="test-live-token")
+    identifier = str(uuid4())
+    still, movie, video = (source / name for name in ("IMG_3020.jpg", "renamed.MOV", "IMG_3020.mp4"))
+    write_still(still, identifier)
+    write_video(movie, "libx265", identifier)
+    write_video(video, "libx264", str(uuid4()))
+    originals = {path: path.read_bytes() for path in (still, movie, video)}
+
+    with TestClient(create_app(custom_settings=settings), headers={"Authorization": "Bearer test-live-token"}) as client:
+        assert client.post("/api/sources", json={"paths": [str(source)]}).status_code in (200, 201)
+        scan(client)
+        assets = client.get("/api/timeline", params={"granularity": "all"}).json()["groups"][0]["items"]
+        assert {asset["file_name"] for asset in assets} == {still.name, video.name}
+        photos = client.get("/api/timeline", params={"media_kind": "live_photo"}).json()
+        assert photos["total"] == 1
+        live = photos["groups"][0]["items"][0]
+        assert live["live_video"]["file_name"] == movie.name
+        video_id = live["live_video"]["id"]
+        videos = client.get("/api/timeline", params={"media_kind": "video", "granularity": "all"}).json()
+        assert {item["file_name"] for item in videos["groups"][0]["items"]} == {movie.name, video.name}
+        standalone_id = next(item["id"] for item in videos["groups"][0]["items"] if item["file_name"] == video.name)
+        assert client.get(f"/api/media/{standalone_id}/thumb").headers["content-type"] == "image/webp"
+        assert client.get(f"/api/media/{live['id']}/original").content == originals[still]
+        assert client.get(f"/api/media/{video_id}/original").content == originals[movie]
+        byte_range = client.get(f"/api/media/{standalone_id}/video", headers={"Range": "bytes=0-31"})
+        assert byte_range.status_code == 206 and byte_range.content == originals[video][:32]
+
+        preview = client.get(f"/api/media/{video_id}/video")
+        assert preview.status_code == 200, preview.text if preview.status_code != 200 else ""
+        compatible = tmp_path / "compatible.mp4"
+        compatible.write_bytes(preview.content)
+        with av.open(str(compatible)) as rendered:
+            assert rendered.streams.video[0].codec_context.name == "h264"
+            assert rendered.streams.audio[0].codec_context.name == "aac"
+        assert client.get(f"/api/media/{video_id}/video", headers={"Range": "bytes=0-31"}).content == preview.content[:32]
+
+        # A pre-existing locked still can be indexed on rescan without changing its asset row.
+        with get_db_connection(settings.db_path) as conn, conn:
+            conn.execute("UPDATE assets SET is_locked = 1 WHERE id = ?", (live["id"],))
+            conn.execute("DELETE FROM live_photo_components WHERE asset_id = ?", (live["id"],))
+        scan(client)
+        locked = client.get("/api/timeline", params={"media_kind": "live_photo"}).json()["groups"][0]["items"][0]
+        assert locked["is_locked"] and locked["live_video"]["id"] == video_id
+        assert all(path.read_bytes() == original for path, original in originals.items())
+
+        copy = source / "extra-copy.mp4"
+        copyfile(video, copy)
+        scan(client)
+        with get_db_connection(settings.db_path) as conn:
+            assert auto_dedup_execute(conn)["deleted_count"] == 0
+        assert copy.is_file() and video.is_file()

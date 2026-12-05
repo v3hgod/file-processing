@@ -19,6 +19,7 @@ from app.plugins.photo.clip_engine import ClipEngine
 from app.plugins.photo.face_engine import FaceEngine
 from app.plugins.photo.fast_meta import PhotoAnalyzerPlugin
 from app.plugins.photo.ocr_engine import OcrEngine
+from app.plugins.video import VideoAnalyzerPlugin
 from app.routers import ai_people, assets, dedup, organize, rename, sources, system, tags, taxonomy, views
 from app.services.ai_pipeline import AiPipelineManager
 from app.services.events import event_bus
@@ -44,6 +45,7 @@ def create_app(
         registry = PluginRegistry()
         photo_plugin = PhotoAnalyzerPlugin()
         registry.register(photo_plugin)
+        registry.register(VideoAnalyzerPlugin())
 
         vector_index = VectorSearchIndex(settings.db_path)
         vector_index.reload_from_db()

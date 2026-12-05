@@ -105,6 +105,19 @@ CREATE INDEX IF NOT EXISTS idx_assets_primary_node
 CREATE INDEX IF NOT EXISTS idx_assets_triage_analysis
     ON assets(triage_status, analysis_status);
 
+CREATE TABLE IF NOT EXISTS live_photo_components (
+    asset_id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+    content_identifier TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_live_photo_content
+    ON live_photo_components(content_identifier) WHERE content_identifier IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS live_photo_pairs (
+    photo_id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+    video_id TEXT NOT NULL UNIQUE REFERENCES assets(id) ON DELETE CASCADE
+);
+
 -- ============================================================================
 -- 4. Photo-Specific Indexed Details (Fast SQL Filtering for Timeline/GPS/Subject)
 -- ============================================================================

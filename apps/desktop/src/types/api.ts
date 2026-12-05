@@ -42,6 +42,8 @@ export interface ScanStatus {
 }
 
 export interface AssetItem {
+  duration_ms?: number | null;
+  live_video?: { id: string; file_name: string; current_path: string } | null;
   id: string;
   source_id?: string | null;
   media_type: string;

@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  CircleDot,
   Film,
   Image as ImageIcon,
   Maximize,
@@ -48,6 +49,8 @@ const MEDIA_ICONS: Record<string, typeof ImageIcon> = {
   screenshot: Scissors,
   long: Maximize,
   animated: Film,
+  live_photo: CircleDot,
+  video: Film,
 };
 
 export function GalleryFilterBar({

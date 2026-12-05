@@ -71,6 +71,12 @@ export function buildPreviewUrl(assetId: string): string {
   return buildAuthUrl(`/api/media/${assetId}/preview`);
 }
 
+export function buildVideoUrl(assetId: string, compatibility = false): string {
+  const url = new URL(buildAuthUrl(`/api/media/${encodeURIComponent(assetId)}/video`));
+  if (compatibility) url.searchParams.set('compatibility', 'true');
+  return url.href;
+}
+
 export function buildFaceThumbUrl(faceId: string): string {
   return buildAuthUrl(`/api/faces/${faceId}/thumb`);
 }

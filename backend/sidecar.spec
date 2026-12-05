@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec for bundling the FastAPI Sidecar (`organizer-sidecar.exe`)."""
 
-from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_delvewheel_libs_directory, collect_submodules
 
 datas = [
     ("app/db/schema.sql", "app/db"),
@@ -32,11 +32,13 @@ hiddenimports = [
 for pkg in ("reverse_geocode", "jieba", "rapidocr_onnxruntime"):
     datas += collect_data_files(pkg)
 
-for pkg in ("pillow_heif", "onnxruntime", "insightface", "onnx"):
+for pkg in ("pillow_heif", "onnxruntime", "insightface", "onnx", "av"):
     pkg_datas, pkg_bins, pkg_hidden = collect_all(pkg)
     datas += pkg_datas
     binaries += pkg_bins
     hiddenimports += pkg_hidden
+
+datas, binaries = collect_delvewheel_libs_directory("av", datas=datas, binaries=binaries)
 
 hiddenimports += collect_submodules("app")
 hiddenimports += collect_submodules("transformers.models.chinese_clip")

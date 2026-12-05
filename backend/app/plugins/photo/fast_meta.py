@@ -30,6 +30,7 @@ from app.plugins.base import (
     TriageDisposition,
 )
 from app.plugins.photo.geo_offline import resolve_gps_offline
+from app.services.live_photos import STILL_EXTENSIONS, still_content_identifier
 
 _EXIF_TAG_NAMES: dict[int, str] = ExifTags.TAGS
 _GPS_TAG_NAMES: dict[int, str] = ExifTags.GPSTAGS
@@ -215,6 +216,8 @@ class PhotoAnalyzerPlugin(MediaAnalyzerPlugin):
                 "mode": raw_img.mode,
                 "has_exif": bool(exif_dict),
             }
+            if asset.extension in STILL_EXTENSIONS:
+                raw_meta["live_content_identifier"] = still_content_identifier(exif)
 
         triage, junk_reason = self._evaluate_fast_junk(
             asset=asset,

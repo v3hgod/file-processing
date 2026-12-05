@@ -13,13 +13,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
+
 from app.config.settings import Settings
 from app.db.fts_sync import sync_asset_fts
 from app.db.session import create_connection
-from app.plugins.base import AssetInput, PluginRegistry
+from app.plugins.base import AssetInput, MediaType, PluginRegistry
 from app.services.album_clusterer import recluster_event_albums
 from app.services.dedup_service import auto_dedup_execute, get_dedup_settings
 from app.services.events import event_bus
+from app.services.live_photos import STILL_EXTENSIONS, index_component, reconcile_pairs, still_content_identifier
 from app.services.taxonomy_service import build_taxonomy_tree, resolve_node_by_path
 
 _SKIP_DIR_NAMES = frozenset(
@@ -171,6 +174,7 @@ class ScanManager:
                         {"processed": status_snapshot["processed"], "total": len(candidates)},
                     )
 
+            reconcile_pairs(conn)
             self._create_inherited_folder_albums(conn, folder_groups)
             recluster_event_albums(conn)
             dedup_cfg = get_dedup_settings(conn)
@@ -217,24 +221,27 @@ class ScanManager:
 
         existing = conn.execute(
             """
-            SELECT id, file_size, file_mtime, preview_status, thumb_path, sha256,
-                   COALESCE(is_locked, 0) AS is_locked
-            FROM assets WHERE current_path = ?
+            SELECT a.id, a.file_size, a.file_mtime, a.preview_status, a.thumb_path, a.sha256,
+                   a.is_locked, c.asset_id IS NOT NULL AS live_indexed
+            FROM assets a LEFT JOIN live_photo_components c ON c.asset_id = a.id
+            WHERE a.current_path = ?
             """,
             (path_str,),
         ).fetchone()
-        if existing is not None and (existing["is_locked"] or bool(source_row["is_locked"])):
-            # 锁定保护：只新增不删减、不调整已存在资产
-            return existing["id"], True
-        if (
-            existing is not None
-            and existing["file_size"] == stat.st_size
-            and existing["file_mtime"] == mtime_iso
-            and existing["preview_status"] == "ready"
-            and existing["thumb_path"]
-            and Path(existing["thumb_path"]).exists()
-        ):
-            return existing["id"], True
+        is_video = plugin.media_type is MediaType.VIDEO
+        is_live_still = file_path.suffix.lower().lstrip(".") in STILL_EXTENSIONS
+        if existing is not None:
+            unchanged = existing["file_size"] == stat.st_size and existing["file_mtime"] == mtime_iso
+            locked = existing["is_locked"] or bool(source_row["is_locked"])
+            if unchanged and is_live_still and not existing["live_indexed"]:
+                # Backfill the separate read-only index without reclassifying or unlocking the still.
+                with Image.open(file_path) as image:
+                    index_component(conn, existing["id"], still_content_identifier(image.getexif()))
+            if locked or (unchanged and (
+                (existing["preview_status"] == "ready" and existing["thumb_path"] and Path(existing["thumb_path"]).is_file())
+                or (is_video and existing["live_indexed"] and existing["preview_status"] == "failed")
+            )):
+                return existing["id"], True
 
         asset_id = existing["id"] if existing is not None else uuid.uuid4().hex
         asset_input = AssetInput(
@@ -295,6 +302,7 @@ class ScanManager:
                 perceptual_hash = excluded.perceptual_hash,
                 width = excluded.width,
                 height = excluded.height,
+                duration_ms = excluded.duration_ms,
                 captured_at = excluded.captured_at,
                 file_mtime = excluded.file_mtime,
                 thumb_path = excluded.thumb_path,
@@ -330,7 +338,7 @@ class ScanManager:
                 mtime_iso,
                 str(thumb_path) if thumb_path else None,
                 "ready" if thumb_path else "failed",
-                "fast_done",
+                "done" if is_video else "fast_done",
                 fast_meta.triage_disposition.value,
                 fast_meta.junk_reason,
                 primary_node_id,
@@ -340,6 +348,12 @@ class ScanManager:
                 now_iso,
             ),
         )
+
+        if is_video or is_live_still:
+            index_component(conn, asset_id, fast_meta.raw_metadata.get("live_content_identifier"))
+        if is_video:
+            sync_asset_fts(conn, asset_id)
+            return asset_id, False
 
         df = fast_meta.detail_fields
         conn.execute(
@@ -407,10 +421,12 @@ class ScanManager:
         folder_groups: dict[Path, list[str]],
     ) -> None:
         """Create inherited folder albums for meaningful non-generic source subfolders."""
+        paired_movies = {row["video_id"] for row in conn.execute("SELECT video_id FROM live_photo_pairs")}
         row_cnt = conn.execute("SELECT COUNT(*) AS c FROM assets WHERE is_missing = 0").fetchone()
         total_assets = int(row_cnt["c"]) if row_cnt else 0
         min_items = 2 if total_assets <= 20 else 8
         for folder_path, asset_ids in folder_groups.items():
+            asset_ids = [asset_id for asset_id in asset_ids if asset_id not in paired_movies]
             if len(asset_ids) < min_items:
                 continue
             title = folder_path.name.strip()

@@ -158,21 +158,29 @@ def get_gallery_facets(request: Request) -> dict:
         mt_row = conn.execute(
             """
             SELECT
-                COUNT(*) AS total_cnt,
-                SUM(CASE WHEN COALESCE(pd.is_screenshot, 0) = 0 THEN 1 ELSE 0 END) AS photo_cnt,
+                COUNT(*) - COUNT(still.id) AS total_cnt,
+                SUM(CASE WHEN a.media_type = 'photo' AND COALESCE(pd.is_screenshot, 0) = 0 THEN 1 ELSE 0 END) AS photo_cnt,
+                SUM(CASE WHEN a.media_type = 'video' THEN 1 ELSE 0 END) AS video_cnt,
+                COUNT(live_video.id) AS live_cnt,
                 SUM(CASE WHEN COALESCE(pd.face_count, 0) > 0 THEN 1 ELSE 0 END) AS portrait_cnt,
                 SUM(CASE WHEN a.primary_node_id = 'sub_portrait_selfie' THEN 1 ELSE 0 END) AS selfie_cnt,
                 SUM(CASE WHEN COALESCE(pd.is_screenshot, 0) = 1 OR a.junk_reason = 'screenshot' THEN 1 ELSE 0 END) AS screenshot_cnt,
-                SUM(CASE WHEN a.width > 0 AND a.height > 0 AND (CAST(a.height AS REAL) / a.width >= 2.1 OR CAST(a.width AS REAL) / a.height >= 2.4) THEN 1 ELSE 0 END) AS long_cnt,
+                SUM(CASE WHEN a.media_type = 'photo' AND a.width > 0 AND a.height > 0 AND (CAST(a.height AS REAL) / a.width >= 2.1 OR CAST(a.width AS REAL) / a.height >= 2.4) THEN 1 ELSE 0 END) AS long_cnt,
                 SUM(CASE WHEN LOWER(a.extension) IN ('.gif', '.webp') THEN 1 ELSE 0 END) AS animated_cnt
             FROM assets a
             LEFT JOIN photo_details pd ON pd.asset_id = a.id
-            WHERE a.is_missing = 0 AND a.media_type = 'photo'
+            LEFT JOIN live_photo_pairs live ON live.photo_id = a.id
+            LEFT JOIN assets live_video ON live_video.id = live.video_id AND live_video.is_missing = 0
+            LEFT JOIN live_photo_pairs paired ON paired.video_id = a.id
+            LEFT JOIN assets still ON still.id = paired.photo_id AND still.is_missing = 0
+            WHERE a.is_missing = 0 AND a.media_type IN ('photo', 'video')
             """
         ).fetchone()
         media_types = [
             {"id": "all", "label": "全部类型", "count": int((mt_row["total_cnt"] if mt_row else 0) or 0)},
             {"id": "photo", "label": "照片原图", "count": int((mt_row["photo_cnt"] if mt_row else 0) or 0)},
+            {"id": "live_photo", "label": "实况照片", "count": int(mt_row["live_cnt"] or 0)},
+            {"id": "video", "label": "视频", "count": int(mt_row["video_cnt"] or 0)},
             {"id": "portrait", "label": "人像画面", "count": int((mt_row["portrait_cnt"] if mt_row else 0) or 0)},
             {"id": "selfie", "label": "自拍", "count": int((mt_row["selfie_cnt"] if mt_row else 0) or 0)},
             {"id": "screenshot", "label": "屏幕截图", "count": int((mt_row["screenshot_cnt"] if mt_row else 0) or 0)},

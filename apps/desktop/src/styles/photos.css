@@ -228,6 +228,20 @@
 
 .photo-preview-frame { position: relative; flex: none; }
 .photo-preview-frame > .photo-preview-plane { width: 100%; height: 100%; }
+.photo-media-badge {
+  position: absolute; z-index: 2; top: 7px; left: 7px; display: flex; align-items: center; gap: 4px;
+  padding: 3px 6px; border-radius: 5px; background: #19352ee8; color: #fff; font-size: 11px; font-weight: 700;
+  pointer-events: none;
+}
+.photo-card:has(.photo-lock-badge) .photo-media-badge { top: 31px; }
+.photo-motion-video { background: #111a19; border-radius: 8px; }
+.photo-media-actions, .photo-video-status { position: absolute; z-index: 5; }
+.photo-media-actions { left: 8px; top: 47px; display: flex; flex-wrap: wrap; gap: 6px; }
+.photo-media-actions .btn, .photo-video-status { color: #f7faf8; background: #253631eb; border-color: #ffffff28; }
+.photo-media-actions .btn:hover { color: #fff; background: #3b5149; }
+.photo-video-status { align-self: flex-start; top: 55px; left: 50%; transform: translateX(-50%); padding: 6px 9px; border-radius: 7px; font-size: 12px; pointer-events: none; }
+.quicklook-card .photo-media-actions { pointer-events: auto; }
+.quicklook-backdrop[data-closing="true"] .photo-media-actions { opacity: 0; }
 
 .quicklook-backdrop { background: transparent; backdrop-filter: none; overflow: hidden; }
 .quicklook-backdrop::before {

@@ -125,7 +125,7 @@ export function VirtualPhotoGrid({
                   onClick={() => onOpenGroup?.(group.year_month)}>
                   {group.label}<ChevronRight size={14} aria-hidden="true" />
                 </button>
-                <span>{group.count.toLocaleString('zh-CN')} 张</span>
+                <span>{group.count.toLocaleString('zh-CN')} {group.items.some(({ media_type }) => media_type === 'video') ? '项' : '张'}</span>
               </h3>
             )}
             {Array.from({ length: Math.max(0, last - first) }, (_, i) => {
