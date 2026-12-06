@@ -1,5 +1,6 @@
 ﻿$ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
+& (Join-Path $PSScriptRoot "setup-media-tools.ps1")
 
 Write-Host "=== 1/3 构建后端 PyInstaller Sidecar ===" -ForegroundColor Cyan
 Set-Location (Join-Path $Root "backend")

@@ -12,6 +12,8 @@ files:
 extraResources:
   - from: ../../backend/dist/organizer-sidecar
     to: backend
+  - from: ../../backend/dist/media-tools
+    to: media-tools
 asar: true
 electronLanguages:
   - zh-CN
@@ -31,4 +33,4 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: 文件处理
-  artifactName: 文件处理-Setup-${version}.${ext}
+  artifactName: file-processing-Setup-${version}.${ext}

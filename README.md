@@ -2,7 +2,7 @@
 
 一款本地离线优先、纯中文界面的 Windows 桌面智能照片与文件整理工具，支持在个人电脑本地完成扫描归类、场景规则重命名、一键安全去重、苹果/夸克风多维相册筛选与可撤销文件落盘，所有原图和索引数据均保留在本地。
 
-> **软件下载**：前往右侧栏或上方 **[Releases 发行版页面](https://github.com/v3hgod/file-processing/releases)**，展开页面底部 **Assets** 下载安装包（`.exe`）。
+> 在 [最新发布](https://github.com/v3hgod/file-processing/releases/latest) 的「Assets」中下载 Windows x64 安装包（`.exe`）。
 
 ## 核心功能
 
@@ -26,6 +26,8 @@
 ### 后端开发与测试
 
 ```powershell
+# 准备视频扫描及播放测试所用的本地媒体工具
+./scripts/setup-media-tools.ps1
 cd backend
 uv sync --extra dev --extra packaging
 uv run pytest -v
@@ -38,7 +40,7 @@ uv run pytest -v
 ./scripts/package-win.ps1
 ```
 
-打包产物位于 `release/文件处理-Setup-<version>.exe`。
+打包产物位于 `release/file-processing-Setup-<version>.exe`。安装包包含独立的 FFmpeg 和 FFprobe 命令行工具，许可及源码位置见安装目录中的 `resources/media-tools`。
 
 ## 作者与支持
 

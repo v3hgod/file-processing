@@ -576,7 +576,7 @@ export function App() {
       previous: previewSequence[sequenceIndex - 1], next: previewSequence[sequenceIndex + 1],
       neighbors: previewSequence.slice(Math.max(0, sequenceIndex - 3), sequenceIndex + 4),
     } : null;
-  const appVersion = overview?.version || '0.2.1';
+  const appVersion = overview?.version || '0.2.2';
 
   return (
     <div className="app-shell" data-view={activeView} data-sidebar-collapsed={sidebarCollapsed}>

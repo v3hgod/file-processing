@@ -15,7 +15,7 @@ import httpx
 from app.config.settings import Settings
 from app.services.events import event_bus
 
-APP_VERSION = "0.2.1"
+APP_VERSION = "0.2.2"
 APP_NAME = "文件处理"
 
 DEFAULT_UPDATE_CONFIG: dict[str, Any] = {

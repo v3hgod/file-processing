@@ -96,11 +96,12 @@ def test_scans_and_streams_live_photo_resources_and_standalone_video(tmp_path):
 
         preview = client.get(f"/api/media/{video_id}/video")
         assert preview.status_code == 200, preview.text if preview.status_code != 200 else ""
-        compatible = tmp_path / "compatible.mp4"
+        assert preview.headers["content-type"] == "video/webm"
+        compatible = tmp_path / "compatible.webm"
         compatible.write_bytes(preview.content)
         with av.open(str(compatible)) as rendered:
-            assert rendered.streams.video[0].codec_context.name == "h264"
-            assert rendered.streams.audio[0].codec_context.name == "aac"
+            assert rendered.streams.video[0].codec_context.name == "vp9"
+            assert rendered.streams.audio[0].codec_context.name == "opus"
         assert client.get(f"/api/media/{video_id}/video", headers={"Range": "bytes=0-31"}).content == preview.content[:32]
 
         # A pre-existing locked still can be indexed on rescan without changing its asset row.

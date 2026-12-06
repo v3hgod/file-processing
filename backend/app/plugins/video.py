@@ -1,40 +1,76 @@
-"""Local video indexing and browser-compatible previews."""
+"""Index local video and prepare browser previews using standalone media tools."""
 
 from datetime import datetime
-from fractions import Fraction
+import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 from tempfile import NamedTemporaryFile
 from threading import BoundedSemaphore
 
-import av
-import numpy as np
-from PIL import Image
-
+from app.config.settings import APP_ROOT
 from app.plugins.base import AnalysisOutput, AssetInput, DominantSubject, FastMetadataResult, MediaAnalyzerPlugin, MediaType
 from app.plugins.photo.fast_meta import _compute_sha256
 from app.services.live_photos import normalize_identifier
 
 _MOVIE_PREVIEWS = BoundedSemaphore(2)
-_VIDEO_TIME_BASE = Fraction(1, 1000)
-_INPUT_OPTIONS = {"protocol_whitelist": "file", "format_whitelist": "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm"}
+_INPUT_OPTIONS = ["-protocol_whitelist", "file", "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm"]
 
 
-def open_local_video(path: Path):
-    return av.open(str(path), options=_INPUT_OPTIONS)
+def _media_tool(name: str) -> str | None:
+    exe = f"{name}.exe" if os.name == "nt" else name
+    override = os.environ.get("ORGANIZER_MEDIA_TOOLS_DIR")
+    if override:
+        path = Path(override) / exe
+        return str(path.resolve()) if path.is_file() else None
+    if getattr(sys, "frozen", False):
+        path = Path(sys.executable).parent.parent / "media-tools" / exe
+        return str(path) if path.is_file() else None
+    path = APP_ROOT.parent / "dist" / "media-tools" / exe
+    return str(path) if path.is_file() else shutil.which(name)
 
 
-def _dimensions(width: int, height: int, limit: int) -> tuple[int, int]:
-    scale = min(1, limit / max(width, height))
-    return max(2, round(width * scale / 2) * 2), max(2, round(height * scale / 2) * 2)
+def _run_tool(name: str, arguments: list[str], timeout: int) -> bytes | None:
+    executable = _media_tool(name)
+    if not executable:
+        return None
+    try:
+        return subprocess.run(
+            [executable, "-hide_banner", "-v", "error", *arguments], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=timeout,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
-def _upright_frame(frame: av.VideoFrame, limit: int) -> av.VideoFrame:
-    width, height = _dimensions(frame.width, frame.height, limit)
-    if frame.rotation % 90 == 0 and frame.rotation % 360:
-        pixels = frame.reformat(width, height, format="rgb24").to_ndarray()
-        rotated = np.ascontiguousarray(np.rot90(pixels, frame.rotation // 90))
-        return av.VideoFrame.from_ndarray(rotated, format="rgb24")
-    return frame.reformat(width, height, format="yuv420p")
+def _probe(source: Path) -> dict:
+    result = _run_tool("ffprobe", [*_INPUT_OPTIONS, "-show_format", "-show_streams", "-of", "json", str(source)], 20)
+    try:
+        return json.loads(result) if result else {}
+    except (UnicodeError, ValueError):
+        return {}
+
+
+def _stream(metadata: dict, kind: str) -> dict:
+    return next((stream for stream in metadata.get("streams", []) if stream.get("codec_type") == kind), {})
+
+
+def _render(source: Path, destination: Path, options: list[str], timeout: int) -> bool:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=destination.parent, suffix=destination.suffix, delete=False) as temporary:
+        temp_path = Path(temporary.name)
+    try:
+        result = _run_tool("ffmpeg", ["-nostdin", "-y", "-threads", "2", *_INPUT_OPTIONS, "-i", str(source),
+                                      "-map", "0:v:0", "-filter_threads", "2", *options, str(temp_path)], timeout)
+        if result is None or not temp_path.stat().st_size:
+            return False
+        temp_path.replace(destination)
+        return True
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 class VideoAnalyzerPlugin(MediaAnalyzerPlugin):
@@ -43,133 +79,73 @@ class VideoAnalyzerPlugin(MediaAnalyzerPlugin):
 
     def extract_fast_metadata(self, asset: AssetInput) -> FastMetadataResult:
         result = FastMetadataResult(sha256=_compute_sha256(asset.path), captured_at=asset.file_mtime)
+        metadata = _probe(asset.path)
+        video = _stream(metadata, "video")
+        if not video:
+            return result
+        result.width, result.height = video.get("width"), video.get("height")
+        rotation = next((item["rotation"] for item in video.get("side_data_list", []) if "rotation" in item), 0)
+        if rotation % 180:
+            result.width, result.height = result.height, result.width
+        info = metadata.get("format", {})
+        tags = info.get("tags", {})
+        result.raw_metadata["live_content_identifier"] = normalize_identifier(tags.get("com.apple.quicktime.content.identifier"))
+        result.raw_metadata["video_codec"] = video.get("codec_name")
         try:
-            with open_local_video(asset.path) as container:
-                stream = next(iter(container.streams.video), None)
-                if stream is None:
-                    return result
-                result.width, result.height = stream.width or None, stream.height or None
-                result.duration_ms = round(container.duration / 1000) if container.duration is not None else None
-                metadata = container.metadata
-                result.raw_metadata["live_content_identifier"] = normalize_identifier(metadata.get("com.apple.quicktime.content.identifier"))
-                result.raw_metadata["video_codec"] = stream.codec_context.name
-                captured = metadata.get("com.apple.quicktime.creationdate") or metadata.get("creation_time")
-                if captured:
-                    parsed = datetime.fromisoformat(captured)
-                    result.captured_at = parsed if parsed.tzinfo else parsed.replace(tzinfo=asset.file_mtime.tzinfo)
-        except (OSError, ValueError, av.FFmpegError):
+            if duration := info.get("duration"):
+                result.duration_ms = round(float(duration) * 1000)
+            if captured := tags.get("com.apple.quicktime.creationdate") or tags.get("creation_time"):
+                parsed = datetime.fromisoformat(captured)
+                result.captured_at = parsed if parsed.tzinfo else parsed.replace(tzinfo=asset.file_mtime.tzinfo)
+        except (ValueError, OverflowError):
             pass
         return result
 
     def generate_thumbnail(self, asset: AssetInput, output_dir: Path, max_edge: int = 480) -> Path | None:
         destination = output_dir / f"{asset.asset_id}.webp"
-        if destination.exists() and destination.stat().st_mtime_ns >= asset.path.stat().st_mtime_ns:
-            return destination
         try:
-            with open_local_video(asset.path) as container:
-                if not container.streams.video:
-                    return None
-                frame = next(container.decode(video=0), None)
-                if frame is None:
-                    return None
-                image: Image.Image = _upright_frame(frame, max_edge).to_image()
-                output_dir.mkdir(parents=True, exist_ok=True)
-                with NamedTemporaryFile(dir=output_dir, suffix=".webp", delete=False) as temporary:
-                    temp_path = Path(temporary.name)
-                try:
-                    image.save(temp_path, "WEBP", quality=85)
-                    temp_path.replace(destination)
-                finally:
-                    temp_path.unlink(missing_ok=True)
+            if destination.exists() and destination.stat().st_mtime_ns >= asset.path.stat().st_mtime_ns:
                 return destination
-        except (OSError, ValueError, av.FFmpegError):
-            return None
+            scale = f"scale=w='min(iw,{max_edge})':h='min(ih,{max_edge})':force_original_aspect_ratio=decrease"
+            if _render(asset.path, destination, ["-an", "-frames:v", "1", "-vf", scale, "-c:v", "libwebp", "-quality", "85"], 30):
+                return destination
+        except OSError:
+            pass
+        return None
 
     def analyze_deep(self, asset, fast_meta, taxonomy_tree, vlm_config=None) -> AnalysisOutput:
         return AnalysisOutput(DominantSubject.LIFE, (), "本地视频", 1.0)
 
 
 def playable_video(source: Path, preview_dir: Path, asset_id: str, *, compatibility: bool = False) -> tuple[Path, str] | None:
-    """Stream common codecs directly and prepare a bounded-resolution preview on demand."""
+    """Stream common codecs directly and prepare a WebM preview when needed."""
     try:
-        with open_local_video(source) as container:
-            video = next(iter(container.streams.video), None)
-            audio = next(iter(container.streams.audio), None)
-            if video is None:
+        stat = source.stat()
+        destination = preview_dir / f"{asset_id}-{stat.st_size}-{stat.st_mtime_ns}.webm"
+        if destination.is_file():
+            return destination, "video/webm"
+        metadata = _probe(source)
+        video = _stream(metadata, "video").get("codec_name")
+        audio = _stream(metadata, "audio").get("codec_name")
+        if not video:
+            return None
+        suffix = source.suffix.lower()
+        if not compatibility:
+            if suffix in {".mov", ".mp4", ".m4v"} and video == "h264" and audio in {None, "aac", "mp3"}:
+                return source, "video/mp4"
+            if suffix == ".webm" and video in {"vp8", "vp9", "av1"} and audio in {None, "opus", "vorbis"}:
+                return source, "video/webm"
+        if not _MOVIE_PREVIEWS.acquire(blocking=False):
+            return None
+        try:
+            scale = "scale=w='min(iw,1280)':h='min(ih,1280)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+            options = ["-map", "0:a:0?", "-vf", scale, "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-threads", "2",
+                       "-deadline", "realtime", "-cpu-used", "5", "-crf", "34", "-b:v", "0", "-c:a", "libopus"]
+            if not _render(source, destination, options, 900):
                 return None
-            audio_codec = audio.codec_context.name if audio else None
-            if not compatibility:
-                if source.suffix.lower() in {".mov", ".mp4", ".m4v"} and video.codec_context.name == "h264" and audio_codec in {None, "aac", "mp3"}:
-                    return source, "video/mp4"
-                if source.suffix.lower() == ".webm" and video.codec_context.name in {"vp8", "vp9", "av1"} and audio_codec in {None, "opus", "vorbis"}:
-                    return source, "video/webm"
-
-            stat = source.stat()
-            destination = preview_dir / f"{asset_id}-{stat.st_size}-{stat.st_mtime_ns}.mp4"
-            if destination.is_file():
-                return destination, "video/mp4"
-            if not _MOVIE_PREVIEWS.acquire(blocking=False):
-                return None
-            try:
-                preview_dir.mkdir(parents=True, exist_ok=True)
-                with NamedTemporaryFile(dir=preview_dir, suffix=".mp4", delete=False) as temporary:
-                    temp_path = Path(temporary.name)
-                try:
-                    _transcode(container, video, audio, temp_path)
-                    current = source.stat()
-                    if (current.st_size, current.st_mtime_ns) != (stat.st_size, stat.st_mtime_ns):
-                        return None
-                    temp_path.replace(destination)
-                    return destination, "video/mp4"
-                finally:
-                    temp_path.unlink(missing_ok=True)
-            finally:
-                _MOVIE_PREVIEWS.release()
-    except (OSError, ValueError, av.FFmpegError):
+            current = source.stat()
+            return (destination, "video/webm") if (current.st_size, current.st_mtime_ns) == (stat.st_size, stat.st_mtime_ns) else None
+        finally:
+            _MOVIE_PREVIEWS.release()
+    except OSError:
         return None
-
-
-def _transcode(container, video, audio, destination: Path) -> None:
-    start = (container.start_time or 0) / av.time_base
-    rate = video.average_rate or Fraction(30)
-    streams = [video, audio] if audio else [video]
-    with av.open(str(destination), "w", options={"movflags": "+faststart"}) as output:
-        movie = output.add_stream("libx264", rate=rate, options={"preset": "veryfast", "crf": "23", "threads": "2"})
-        movie.pix_fmt = "yuv420p"
-        movie.time_base = movie.codec_context.time_base = _VIDEO_TIME_BASE
-        sound = output.add_stream("aac", rate=48000, layout="stereo") if audio else None
-        resampler = av.AudioResampler(format="fltp", layout="stereo", rate=48000) if sound else None
-        last_pts = -1
-        leading_audio = []
-
-        def mux_audio(frame):
-            for sample in resampler.resample(frame):
-                if sample.pts is not None:
-                    sample.pts -= round(start / sample.time_base)
-                output.mux(sound.encode(sample))
-
-        for packet in container.demux(streams):
-            for frame in packet.decode():
-                if isinstance(frame, av.VideoFrame):
-                    upright = _upright_frame(frame, 1280)
-                    if last_pts < 0:
-                        movie.width, movie.height = upright.width, upright.height
-                        for leading_frame in leading_audio:
-                            mux_audio(leading_frame)
-                        leading_audio.clear()
-                    timestamp = frame.time
-                    pts = round((timestamp - start) * 1000) if timestamp is not None else last_pts + round(1000 / rate)
-                    last_pts = upright.pts = max(last_pts + 1, pts)
-                    upright.time_base = _VIDEO_TIME_BASE
-                    output.mux(movie.encode(upright))
-                elif resampler and sound:
-                    if last_pts >= 0:
-                        mux_audio(frame)
-                    elif len(leading_audio) < 120:
-                        leading_audio.append(frame)
-        if last_pts < 0:
-            raise ValueError("Video has no decodable frame")
-        if resampler and sound:
-            mux_audio(None)
-            output.mux(sound.encode(None))
-        output.mux(movie.encode(None))
