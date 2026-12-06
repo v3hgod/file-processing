@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronRight,
+  CircleDot,
+  Film,
   FolderPlus,
   ListFilter,
   Maximize,
@@ -11,6 +13,7 @@ import {
   ZoomIn,
   ZoomOut,
   FolderInput,
+  Image as ImageIcon,
   LayoutGrid,
   Lock,
   Sparkles,
@@ -35,6 +38,13 @@ import type {
 } from '../types/api';
 
 const PAGE_SIZE = 240;
+
+const MEDIA_CATEGORIES = [
+  { kind: 'all', label: '全部', heading: '所有内容', Icon: LayoutGrid },
+  { kind: 'still_photo', label: '照片', heading: '静态照片', Icon: ImageIcon },
+  { kind: 'standalone_video', label: '视频', heading: '视频', Icon: Film },
+  { kind: 'live_photo', label: '实况', heading: '实况照片', Icon: CircleDot },
+] as const;
 
 function formatLibraryDate(value: string) {
   const [year, month, day] = value.split('-');
@@ -323,10 +333,11 @@ export function AllLibraryView({
   const goBack = () => {
     const previous = drillHistory.current.pop();
     if (!previous) return;
-    restoreScroll.current = previous.scrollTop;
-    restoreLoaded.current = previous.loaded;
+    const sameMediaKind = previous.filter.mediaKind === filter.mediaKind;
+    restoreScroll.current = sameMediaKind ? previous.scrollTop : null;
+    restoreLoaded.current = sameMediaKind ? previous.loaded : 0;
     setGranularity(previous.scale);
-    onChangeFilter(previous.filter);
+    onChangeFilter({ ...previous.filter, mediaKind: filter.mediaKind });
   };
 
   const loadLibrary = () => loadPages('refresh');
@@ -380,12 +391,14 @@ export function AllLibraryView({
     setGranularity(scale);
     onChangeFilter({ ...filter, year: 'all', yearMonth: 'all', day: 'all' });
   };
+  const mediaCategory = MEDIA_CATEGORIES.find(({ kind }) => kind === filter.mediaKind);
   const filterCount = Number(Boolean(filter.sourceId)) + Number(Boolean(filter.device))
-    + Number(filter.mediaKind !== 'all') + filter.personIds.length + filter.cities.length + filter.themes.length
+    + Number(!mediaCategory) + filter.personIds.length + filter.cities.length + filter.themes.length
     + (filter.tags?.length ?? 0) + Number(scopeTab !== 'all');
   const periodLabel = [filter.day, filter.yearMonth, filter.year].find((value) => value && value !== 'all');
-  const countUnit = filter.mediaKind === 'video' ? '个视频' : filter.mediaKind === 'live_photo' ? '张实况照片'
+  const countUnit = filter.mediaKind === 'video' || filter.mediaKind === 'standalone_video' ? '个视频' : filter.mediaKind === 'live_photo' ? '张实况照片'
     : filter.mediaKind === 'all' && facets?.media_types.some(({ id, count }) => id === 'video' && count > 0) ? '项' : '张照片';
+  const emptyType = mediaCategory && mediaCategory.kind !== 'all' ? mediaCategory.heading : '内容';
   const monthSections = new Map<string, LibrarySummary[]>();
   if (granularity === 'month') {
     for (const period of summaries) {
@@ -400,6 +413,17 @@ export function AllLibraryView({
   return (
     <section className="library-screen" aria-label="照片图库">
       <div className="library-toolbar">
+        <div className="library-media-categories" role="group" aria-label="图库媒体分类">
+          {MEDIA_CATEGORIES.map(({ kind, label, Icon }) => (
+            <button key={kind} type="button" aria-pressed={filter.mediaKind === kind}
+              onClick={() => {
+                setFiltersOpen(false);
+                if (filter.mediaKind !== kind) onChangeFilter({ ...filter, mediaKind: kind });
+              }}>
+              <Icon size={17} aria-hidden="true" />{label}
+            </button>
+          ))}
+        </div>
         <div className="library-toolbar-main">
           <div className="library-toolbar-context">
             {drillHistory.current.length > 0 && <button type="button" className="btn command-icon" onClick={goBack} aria-label="返回上一级">
@@ -408,12 +432,12 @@ export function AllLibraryView({
             <div className="library-toolbar-caption">
               <strong>{periodLabel ? formatLibraryDate(periodLabel) : query.trim() ? '搜索结果'
                 : granularity === 'year' ? '按年浏览' : granularity === 'month' ? '按月浏览'
-                  : granularity === 'day' ? '按日浏览' : '所有照片'}</strong>
+                  : granularity === 'day' ? '按日浏览' : mediaCategory?.heading ?? '筛选结果'}</strong>
               <small>{total.toLocaleString('zh-CN')} {isSummary ? '个时段' : countUnit}</small>
             </div>
           </div>
           <div className="photos-segments" role="group" aria-label="图库时间视图">
-            {([['year', '年'], ['month', '月'], ['day', '日'], ['all', '全部']] as const).map(([value, label]) => (
+            {([['year', '年'], ['month', '月'], ['day', '日'], ['all', '网格']] as const).map(([value, label]) => (
               <button key={value} type="button" aria-pressed={granularity === value}
                 onClick={() => chooseScale(value)}>{label}</button>
             ))}
@@ -727,17 +751,17 @@ export function AllLibraryView({
         </div>
       )}
       {loading && loadedCount === 0 ? (
-        <div className="empty-state">正在加载全库照片...</div>
+        <div className="empty-state">正在加载图库…</div>
       ) : loadedCount === 0 ? (
         <div className="library-empty">
           <LayoutGrid size={32} strokeWidth={1.4} />
-          <h2>{hasSources ? '没有符合条件的照片' : '添加你的照片目录'}</h2>
+          <h2>{hasSources ? `当前范围暂无${emptyType}` : '添加你的照片和视频目录'}</h2>
           {hasSources ? (
-            <button type="button" className="btn" onClick={() => {
+            (filterCount > 0 || periodLabel || query.trim()) && <button type="button" className="btn" onClick={() => {
               drillHistory.current = [];
               onClearQuery();
               onChangeScope('all');
-              onChangeFilter(EMPTY_GALLERY_FILTER);
+              onChangeFilter({ ...EMPTY_GALLERY_FILTER, mediaKind: mediaCategory?.kind ?? 'all' });
             }}>清除筛选</button>
           ) : (
             <button type="button" className="btn command-import" onClick={() => void onAddFolders()}>

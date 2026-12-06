@@ -160,7 +160,9 @@ def get_gallery_facets(request: Request) -> dict:
             SELECT
                 COUNT(*) - COUNT(still.id) AS total_cnt,
                 SUM(CASE WHEN a.media_type = 'photo' AND COALESCE(pd.is_screenshot, 0) = 0 THEN 1 ELSE 0 END) AS photo_cnt,
+                SUM(CASE WHEN a.media_type = 'photo' AND live_video.id IS NULL THEN 1 ELSE 0 END) AS still_photo_cnt,
                 SUM(CASE WHEN a.media_type = 'video' THEN 1 ELSE 0 END) AS video_cnt,
+                SUM(CASE WHEN a.media_type = 'video' AND still.id IS NULL THEN 1 ELSE 0 END) AS standalone_video_cnt,
                 COUNT(live_video.id) AS live_cnt,
                 SUM(CASE WHEN COALESCE(pd.face_count, 0) > 0 THEN 1 ELSE 0 END) AS portrait_cnt,
                 SUM(CASE WHEN a.primary_node_id = 'sub_portrait_selfie' THEN 1 ELSE 0 END) AS selfie_cnt,
@@ -179,8 +181,10 @@ def get_gallery_facets(request: Request) -> dict:
         media_types = [
             {"id": "all", "label": "全部类型", "count": int((mt_row["total_cnt"] if mt_row else 0) or 0)},
             {"id": "photo", "label": "照片原图", "count": int((mt_row["photo_cnt"] if mt_row else 0) or 0)},
+            {"id": "still_photo", "label": "静态照片", "count": int(mt_row["still_photo_cnt"] or 0)},
             {"id": "live_photo", "label": "实况照片", "count": int(mt_row["live_cnt"] or 0)},
-            {"id": "video", "label": "视频", "count": int(mt_row["video_cnt"] or 0)},
+            {"id": "standalone_video", "label": "独立视频", "count": int(mt_row["standalone_video_cnt"] or 0)},
+            {"id": "video", "label": "视频（含实况片段）", "count": int(mt_row["video_cnt"] or 0)},
             {"id": "portrait", "label": "人像画面", "count": int((mt_row["portrait_cnt"] if mt_row else 0) or 0)},
             {"id": "selfie", "label": "自拍", "count": int((mt_row["selfie_cnt"] if mt_row else 0) or 0)},
             {"id": "screenshot", "label": "屏幕截图", "count": int((mt_row["screenshot_cnt"] if mt_row else 0) or 0)},

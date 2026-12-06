@@ -83,7 +83,7 @@ def query_assets_shared(
         "LEFT JOIN assets live_video ON live_video.id = lp.video_id AND live_video.is_missing = 0",
     ]
 
-    if asset_ids_filter is None and media_kind != "video":
+    if media_kind == "standalone_video" or (asset_ids_filter is None and media_kind != "video"):
         where.append("""NOT EXISTS (SELECT 1 FROM live_photo_pairs paired
                       JOIN assets still ON still.id = paired.photo_id AND still.is_missing = 0
                       WHERE paired.video_id = a.id)""")
@@ -145,7 +145,9 @@ def query_assets_shared(
             where.append("LOWER(a.extension) IN ('.gif', '.webp')")
         elif media_kind == "photo":
             where.append("a.media_type = 'photo' AND COALESCE(pd.is_screenshot, 0) = 0")
-        elif media_kind == "video":
+        elif media_kind == "still_photo":
+            where.append("a.media_type = 'photo' AND live_video.id IS NULL")
+        elif media_kind in {"video", "standalone_video"}:
             where.append("a.media_type = 'video'")
         elif media_kind == "live_photo":
             where.append("live_video.id IS NOT NULL")

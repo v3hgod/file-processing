@@ -30,7 +30,7 @@ interface SidebarProps {
   onToggleWatchSource: (id: string, nextWatch: boolean) => void;
   onToggleLockSource: (id: string, nextLock: boolean) => void;
   onDeleteSource: (id: string) => void;
-  totalPhotos: number;
+  totalMedia: number;
   albumsCount: number;
   peopleCount: number;
   gpsTotal: number;
@@ -58,7 +58,7 @@ export function Sidebar({
   onToggleWatchSource,
   onToggleLockSource,
   onDeleteSource,
-  totalPhotos,
+  totalMedia,
   albumsCount,
   peopleCount,
   gpsTotal,
@@ -70,7 +70,7 @@ export function Sidebar({
 }: SidebarProps) {
   const navGroups: Array<{ title: string; items: NavItemConfig[] }> = [
     { title: '浏览', items: [
-      { id: 'library', label: '图库', icon: LayoutGrid, count: totalPhotos },
+      { id: 'library', label: '图库', icon: LayoutGrid, count: totalMedia },
       { id: 'albums', label: '相册', icon: Images, count: albumsCount },
       { id: 'people', label: '人物', icon: Users, count: peopleCount },
       { id: 'places', label: '地点足迹', icon: MapPin, count: gpsTotal },

@@ -91,6 +91,16 @@
 
 .library-screen { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .library-toolbar { position: relative; z-index: 10; flex: none; background: #fbfbf7; border-bottom: 1px solid var(--photo-line); }
+.library-media-categories { display: flex; align-items: stretch; gap: 7px; padding: 3px 22px 0; border-bottom: 1px solid var(--photo-line); }
+.library-media-categories button {
+  position: relative; display: flex; align-items: center; gap: 7px; justify-content: center;
+  min-height: 43px; min-width: 77px; padding: 0 12px; border: 0; border-radius: 7px 7px 0 0;
+  background: transparent; color: var(--photo-muted); font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.library-media-categories button:hover { background: #eef3ed; color: var(--photo-ink); }
+.library-media-categories button[aria-pressed="true"] { background: var(--photo-tint); color: var(--photo-teal); }
+.library-media-categories button[aria-pressed="true"]::after { content: ''; position: absolute; inset: auto 10px 0; height: 2px; border-radius: 2px; background: currentColor; }
+.library-media-categories button:focus-visible { outline: 2px solid var(--photo-teal); outline-offset: -3px; }
 .library-toolbar-main { min-height: 59px; padding: 8px 22px; display: grid; grid-template-columns: minmax(105px, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; }
 .library-toolbar-context, .library-toolbar-tools, .library-zoom { display: flex; gap: 7px; align-items: center; min-width: 0; }
 .library-toolbar-tools { justify-content: flex-end; }
@@ -397,6 +407,7 @@
 .atlas-place-gallery footer { display: flex; gap: 6px; padding: 0 9px 9px; flex-wrap: wrap; }
 
 @media (max-width: 1120px) {
+  .library-media-categories { padding-inline: 12px; }
   .library-toolbar-main { grid-template-columns: auto auto minmax(0, 1fr); gap: 6px; padding-inline: 12px; }
   .library-zoom input { display: none; }
   .library-toolbar-tools { gap: 4px; }
@@ -417,6 +428,9 @@
 }
 
 @media (max-width: 620px) {
+  .library-media-categories { gap: 3px; padding-inline: 8px; }
+  .library-media-categories button { min-width: 0; min-height: 38px; flex: 1; padding-inline: 4px; white-space: nowrap; }
+  .library-media-categories button svg { display: none; }
   .photo-command-bar .command-title, .photo-command-bar .command-import span, .photo-command-bar .triage-tabs, .library-zoom { display: none; }
   .sidebar { width: 125px; padding-inline: 4px; }
   .sidebar .brand-badge, .sidebar .nav-btn .pill-count { display: none; }

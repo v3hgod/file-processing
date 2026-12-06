@@ -609,7 +609,7 @@ export function App() {
           await api.deleteSource(id);
           await refreshCore();
         }}
-        totalPhotos={overview?.total_photos ?? 0}
+        totalMedia={galleryFacets?.media_types.find(({ id }) => id === 'all')?.count ?? overview?.total_photos ?? 0}
         albumsCount={albums.length}
         peopleCount={people.length}
         gpsTotal={placesStats.gps_total}

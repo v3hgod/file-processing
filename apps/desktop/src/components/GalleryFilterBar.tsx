@@ -44,6 +44,7 @@ export const EMPTY_GALLERY_FILTER: GalleryFilterState = {
 const MEDIA_ICONS: Record<string, typeof ImageIcon> = {
   all: ImageIcon,
   photo: Camera,
+  still_photo: ImageIcon,
   portrait: User,
   selfie: Smile,
   screenshot: Scissors,
@@ -51,6 +52,7 @@ const MEDIA_ICONS: Record<string, typeof ImageIcon> = {
   animated: Film,
   live_photo: CircleDot,
   video: Film,
+  standalone_video: Film,
 };
 
 export function GalleryFilterBar({

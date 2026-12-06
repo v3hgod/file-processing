@@ -60,8 +60,9 @@ def test_scans_and_streams_live_photo_resources_and_standalone_video(tmp_path):
     source.mkdir()
     settings = Settings(data_dir=tmp_path / "data", sidecar_token="test-live-token")
     identifier = str(uuid4())
-    still, movie, video = (source / name for name in ("IMG_3020.jpg", "renamed.MOV", "IMG_3020.mp4"))
+    still, movie, video, regular_photo = (source / name for name in ("IMG_3020.jpg", "renamed.MOV", "IMG_3020.mp4", "cover.jpg"))
     write_still(still, identifier)
+    write_still(regular_photo)
     write_video(movie, "libx265", identifier)
     write_video(video, "libx264", str(uuid4()))
     originals = {path: path.read_bytes() for path in (still, movie, video)}
@@ -70,7 +71,7 @@ def test_scans_and_streams_live_photo_resources_and_standalone_video(tmp_path):
         assert client.post("/api/sources", json={"paths": [str(source)]}).status_code in (200, 201)
         scan(client)
         assets = client.get("/api/timeline", params={"granularity": "all"}).json()["groups"][0]["items"]
-        assert {asset["file_name"] for asset in assets} == {still.name, video.name}
+        assert {asset["file_name"] for asset in assets} == {still.name, video.name, regular_photo.name}
         photos = client.get("/api/timeline", params={"media_kind": "live_photo"}).json()
         assert photos["total"] == 1
         live = photos["groups"][0]["items"][0]
@@ -78,6 +79,14 @@ def test_scans_and_streams_live_photo_resources_and_standalone_video(tmp_path):
         video_id = live["live_video"]["id"]
         videos = client.get("/api/timeline", params={"media_kind": "video", "granularity": "all"}).json()
         assert {item["file_name"] for item in videos["groups"][0]["items"]} == {movie.name, video.name}
+        for kind, expected in (("still_photo", regular_photo.name), ("standalone_video", video.name)):
+            results = client.get("/api/timeline", params={"media_kind": kind, "granularity": "all"}).json()
+            assert results["total"] == 1 and [item["file_name"] for item in results["groups"][0]["items"]] == [expected]
+        by_year = client.get("/api/timeline", params={"media_kind": "standalone_video", "granularity": "year", "summary": "true"}).json()
+        assert [period["count"] for period in by_year["summaries"]] == [1]
+        assert client.get("/api/timeline", params={"media_kind": "still_photo", "q": "IMG_3020"}).json()["total"] == 0
+        counts = {item["id"]: item["count"] for item in client.get("/api/gallery/facets").json()["media_types"]}
+        assert [counts[kind] for kind in ("all", "still_photo", "standalone_video", "live_photo", "video")] == [3, 1, 1, 1, 2]
         standalone_id = next(item["id"] for item in videos["groups"][0]["items"] if item["file_name"] == video.name)
         assert client.get(f"/api/media/{standalone_id}/thumb").headers["content-type"] == "image/webp"
         assert client.get(f"/api/media/{live['id']}/original").content == originals[still]
