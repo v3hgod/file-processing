@@ -355,7 +355,7 @@ export function PeopleView({
         <Users size={38} color="#94a3b8" />
         <div style={{ fontSize: 16, fontWeight: 700, color: '#0f172a' }}>暂无已聚类人物</div>
         <div style={{ maxWidth: 460, fontSize: 13, lineHeight: 1.6 }}>
-          请先添加并扫描包含人像的照片，然后点击顶部「智能识别」按钮启动本地人脸检测与自动聚类。
+          导入含有人像的照片后，在「更多功能」中启动本地识别。识别完成后可在这里为人物命名。
         </div>
       </div>
     );
@@ -411,11 +411,11 @@ export function PeopleView({
         }}
       >
         <div>
-          <h2 style={{ margin: 0, fontSize: 18 }}>
+          <h1 className="workspace-title">
             {showHidden
               ? `已隐藏路人管理 (${displayPeople.length})`
               : `人像墙 (展示 ${displayPeople.length} / 总计 ${people.length})`}
-          </h2>
+          </h1>
           <div style={{ fontSize: 12.5, color: '#6e6e73', marginTop: 4 }}>
             {showHidden
               ? '误点击「隐藏路人」的人物或已命名人物均可在此点击「恢复显示」一键找回。'

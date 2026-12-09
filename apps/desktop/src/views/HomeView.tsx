@@ -121,12 +121,12 @@ export function HomeView({
           <div className="home-hero-badge">
             <ShieldCheck size={13} />
             <span>
-              文件处理 v{appVersion} · 本地端侧引擎 · 100% 隐私零上云
+              本地资料库
             </span>
           </div>
-          <h1 className="home-hero-title">智能梳理你的每一张照片与文件夹</h1>
+          <h1 className="home-hero-title">资料库概览</h1>
           <p className="home-hero-desc">
-            自动识别人像、旅行地点、风景与证件截图；支持彩色脑图拖拽分类、一键按规则重命名、自动检测清理重复照片，所有整理操作均可随时一键撤销。
+            {overview ? `已收录 ${overview.total_photos.toLocaleString('zh-CN')} 张照片，来自 ${overview.sources_count} 个目录。` : '正在读取资料库…'}
           </p>
 
           <div className="home-hero-actions">

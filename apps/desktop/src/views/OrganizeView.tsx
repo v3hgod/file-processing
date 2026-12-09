@@ -234,7 +234,7 @@ export function OrganizeView({
     <div className="scroll-view" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
         <div>
-          <h2 style={{ margin: 0, fontSize: 18 }}>整理工作台</h2>
+          <h1 className="workspace-title">整理工作台</h1>
           <div style={{ fontSize: 12.5, color: '#64748b', marginTop: 4 }}>
             先审核源路径和目标路径。执行完成后可查看冲突、跳过项和整批撤销记录。
           </div>

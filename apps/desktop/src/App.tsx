@@ -146,7 +146,18 @@ function applyPreferencesToDom(prefs: UserPreferences) {
 export function App() {
   const [ready, setReady] = useState(false);
   const [sidecarBanner, setSidecarBanner] = useState<string | null>(null);
-  const [activeView, setActiveView] = useState<ActiveView>('library');
+  const [navigation, setNavigation] = useState<{ pages: ActiveView[]; index: number }>({ pages: ['library'], index: 0 });
+  const activeView = navigation.pages[navigation.index];
+  const setActiveView = useCallback((view: ActiveView) => {
+    setNavigation(current => {
+      if (current.pages[current.index] === view) return current;
+      const pages = [...current.pages.slice(0, current.index + 1), view].slice(-40);
+      return { pages, index: pages.length - 1 };
+    });
+  }, []);
+  const stepView = (step: number) => {
+    setNavigation(current => ({ ...current, index: Math.max(0, Math.min(current.pages.length - 1, current.index + step)) }));
+  };
 
   const [query, setQuery] = useState('');
   const [searchMode, setSearchMode] = useState<SearchMode>('auto');
@@ -640,6 +651,9 @@ export function App() {
 
       <main className="main-area" inert={Boolean(activeAsset)}>
         <SearchBar
+          canGoBack={navigation.index > 0}
+          canGoForward={navigation.index < navigation.pages.length - 1}
+          onStepView={stepView}
           sidebarCollapsed={sidebarCollapsed}
           onToggleSidebar={() => setSidebarCollapsed((collapsed) => !collapsed)}
           activeView={activeView}
@@ -701,7 +715,7 @@ export function App() {
           </div>
         )}
 
-        <div className="content-body">
+        <div key={activeView} className="content-body">
           {activeView === 'home' && (
             <HomeView
               overview={overview}

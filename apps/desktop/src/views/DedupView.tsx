@@ -190,7 +190,7 @@ export function DedupView({ refreshTrigger, onChanged }: DedupViewProps) {
         >
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>去重中心 · 一键自动化去重</h2>
+              <h1 className="workspace-title">去重中心</h1>
               <span
                 style={{
                   fontSize: 11.5,

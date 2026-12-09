@@ -73,12 +73,25 @@ try {
   assert.ok(!paths.some(p => p.endsWith('/api/search') || p.includes('/MindMapView-')));
   for (const [label, marker] of [
     ['相册', '我的相册'], ['人物', '暂无已聚类人物'], ['地点足迹', '照片地图'],
-    ['分类脑图', '.mindmap-stage'], ['标签', '照片标签体系'], ['去重中心', '一键自动化去重'],
-    ['整理工作台', '整理工作台'], ['概览', '智能梳理'], ['设置', '系统设置中心'], ['图库', '.library-scroll'],
+    ['分类脑图', '.mindmap-stage'], ['标签', '照片标签 ·'], ['去重中心', '去重中心'],
+    ['整理工作台', '整理工作台'], ['概览', '资料库概览'], ['设置', '系统设置'], ['图库', '.library-scroll'],
   ]) {
     await sidebar.locator('.nav-btn').filter({ has: page.getByText(label, { exact: true }) }).click();
     await (marker.startsWith('.') ? content.locator(marker) : content.getByText(marker).first()).waitFor();
   }
+  const previousPage = page.getByRole('button', { name: '上一页面' });
+  const nextPage = page.getByRole('button', { name: '下一页面' });
+  assert.ok(await nextPage.isDisabled());
+  await previousPage.click();
+  await content.getByRole('heading', { name: '系统设置' }).waitFor();
+  await nextPage.click();
+  await card.waitFor();
+  await previousPage.click();
+  await sidebar.locator('[data-page="library"]').click();
+  assert.ok(await nextPage.isDisabled());
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.equal(await content.evaluate(el => getComputedStyle(el).animationName), 'none');
+  await page.emulateMedia({ reducedMotion: null });
   for (const command of ['按规则命名', '按范围整理', '模型配置', '检查更新']) {
     await page.getByRole('button', { name: '更多功能' }).click();
     await page.locator('.command-menu button').filter({ hasText: command }).click();

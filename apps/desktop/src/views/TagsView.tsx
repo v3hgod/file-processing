@@ -104,12 +104,12 @@ export function TagsView({
         }}
       >
         <div>
-          <h2 style={{ margin: 0, fontSize: 19, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Tag size={19} color="#0071e3" />
-            <span>照片标签体系 ({tags.length} 个标签)</span>
-          </h2>
+          <h1 className="workspace-title">
+            <Tag size={21} color="var(--accent)" aria-hidden="true" />
+            <span>照片标签 · {tags.length}</span>
+          </h1>
           <div style={{ fontSize: 12.5, color: '#6e6e73', marginTop: 3 }}>
-            内置完整生活/仪式/旅行/影像标签体系（含暂未出现照片的预置标签），支持新增、重命名与跨库检索。
+            选择标签查看关联照片，或编辑标签名称与分组。
           </div>
         </div>
 

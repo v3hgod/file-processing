@@ -228,9 +228,9 @@ export function SettingsView({
         >
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800, color: 'var(--text-primary)' }}>
-                系统设置中心（DIY 个性化工坊）
-              </h2>
+              <h1 className="workspace-title">
+                系统设置
+              </h1>
               <span
                 style={{
                   fontSize: 11,
@@ -243,11 +243,11 @@ export function SettingsView({
                   fontFamily: "'JetBrains Mono', monospace",
                 }}
               >
-                v{appVersion} · Studio
+                v{appVersion}
               </span>
             </div>
             <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 4 }}>
-              自由定制外观配色、视图密度、AI 视觉大模型与提示词、默认整理与自定义命名规则、时空聚类算法参数及隐私安全策略
+              管理外观、识别模型、整理规则和隐私偏好。
             </div>
           </div>
 

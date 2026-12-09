@@ -420,29 +420,31 @@ export function AllLibraryView({
   return (
     <section className="library-screen" aria-label="照片图库">
       <div className="library-toolbar">
-        <div className="library-media-categories" role="group" aria-label="图库媒体分类">
-          {MEDIA_CATEGORIES.map(({ kind, label, Icon }) => (
-            <button key={kind} type="button" aria-pressed={filter.mediaKind === kind}
-              onClick={() => {
-                setFiltersOpen(false);
-                if (filter.mediaKind !== kind) onChangeFilter({ ...filter, mediaKind: kind });
-              }}>
-              <Icon size={17} aria-hidden="true" />{label}
-            </button>
-          ))}
-        </div>
-        <div className="library-toolbar-main">
+        <div className="library-heading-row">
           <div className="library-toolbar-context">
             {drillHistory.current.length > 0 && <button type="button" className="btn command-icon" onClick={goBack} aria-label="返回上一级">
               <ArrowLeft size={17} />
             </button>}
             <div className="library-toolbar-caption">
-              <strong>{periodLabel ? formatLibraryDate(periodLabel) : query.trim() ? (matchedPerson ? `人物 · ${query.trim()}` : '搜索结果')
+              <h1>{periodLabel ? formatLibraryDate(periodLabel) : query.trim() ? (matchedPerson ? `人物 · ${query.trim()}` : '搜索结果')
                 : granularity === 'year' ? '按年浏览' : granularity === 'month' ? '按月浏览'
-                  : granularity === 'day' ? '按日浏览' : mediaCategory?.heading ?? '筛选结果'}</strong>
+                  : granularity === 'day' ? '按日浏览' : mediaCategory?.heading ?? '筛选结果'}</h1>
               <small>{total.toLocaleString('zh-CN')} {isSummary ? '个时段' : countUnit}</small>
             </div>
           </div>
+          <div className="library-media-categories" role="group" aria-label="图库媒体分类">
+            {MEDIA_CATEGORIES.map(({ kind, label, Icon }) => (
+              <button key={kind} type="button" aria-pressed={filter.mediaKind === kind}
+                onClick={() => {
+                  setFiltersOpen(false);
+                  if (filter.mediaKind !== kind) onChangeFilter({ ...filter, mediaKind: kind });
+                }}>
+                <Icon size={17} aria-hidden="true" />{label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="library-toolbar-main">
           <div className="photos-segments" role="group" aria-label="图库时间视图">
             {([['year', '年'], ['month', '月'], ['day', '日'], ['all', '网格']] as const).map(([value, label]) => (
               <button key={value} type="button" aria-pressed={granularity === value}
@@ -761,7 +763,7 @@ export function AllLibraryView({
         <div className="empty-state">正在加载图库…</div>
       ) : loadedCount === 0 ? (
         <div className="library-empty">
-          <LayoutGrid size={32} strokeWidth={1.4} />
+          <span className="library-empty-icon" aria-hidden="true"><LayoutGrid size={32} strokeWidth={1.5} /></span>
           <h2>{hasSources ? `当前范围暂无${emptyType}` : '添加你的照片和视频目录'}</h2>
           {hasSources ? (
             (filterCount > 0 || periodLabel || query.trim()) && <button type="button" className="btn" onClick={() => {

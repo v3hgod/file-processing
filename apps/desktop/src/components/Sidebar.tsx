@@ -111,11 +111,12 @@ export function Sidebar({
                     key={item.id}
                     type="button"
                     className={`nav-btn ${activeView === item.id ? 'active' : ''}`}
+                    data-page={item.id}
                     aria-current={activeView === item.id ? 'page' : undefined}
                     onClick={() => onSelectView(item.id)}
                   >
                     <span className="nav-btn-left">
-                      <Icon size={15} />
+                      <Icon size={17} strokeWidth={1.8} />
                       <span>{item.label}</span>
                     </span>
                     {typeof item.count === 'number' && item.count > 0 && (

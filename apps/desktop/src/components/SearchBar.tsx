@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   PanelLeft,
+  ChevronLeft,
+  ChevronRight,
   Brain,
   Ellipsis,
   ScanLine,
@@ -15,6 +17,9 @@ import {
 import type { ActiveView, AiStatus, ScanStatus, SearchMode, UpdateCheckResult } from '../types/api';
 
 interface SearchBarProps {
+  canGoBack: boolean;
+  canGoForward: boolean;
+  onStepView: (step: number) => void;
   activeView: ActiveView;
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
@@ -77,6 +82,7 @@ const VIEW_HEADERS: Record<ActiveView, { title: string; subtitle: string; search
 };
 
 export function SearchBar({
+  canGoBack, canGoForward, onStepView,
   activeView,
   sidebarCollapsed,
   onToggleSidebar,
@@ -160,10 +166,14 @@ export function SearchBar({
           aria-expanded={!sidebarCollapsed} aria-controls="main-sidebar" aria-label={sidebarCollapsed ? '展开导航' : '折叠导航'}>
           <PanelLeft size={17} />
         </button>
+        <div className="view-history" role="group" aria-label="页面导航">
+          <button type="button" aria-label="上一页面" title="上一页面" disabled={!canGoBack} onClick={() => onStepView(-1)}><ChevronLeft size={17} /></button>
+          <button type="button" aria-label="下一页面" title="下一页面" disabled={!canGoForward} onClick={() => onStepView(1)}><ChevronRight size={17} /></button>
+        </div>
         <span className="command-title">{meta.title}</span>
       </div>
 
-      {supportsSearch && (
+      {supportsSearch && <div className="command-search-group">
         <div className="search-wrap">
           <Search size={15} className="search-icon" aria-hidden="true" />
           <input ref={inputRef} className="search-input" value={compositionText ?? query} aria-label={meta.title + '搜索'}
@@ -186,15 +196,14 @@ export function SearchBar({
             </button>
           ) : <kbd className="search-kbd">Ctrl K</kbd>}
         </div>
-      )}
-
-      {hasSearchModes && <select className="search-mode" aria-label="搜索方式" value={searchMode}
-        onChange={(event) => onSearchModeChange(event.target.value as SearchMode)}>
-        <option value="auto">人物优先</option>
-        <option value="text">文字搜索</option>
-        <option value="name">仅搜名称</option>
-        <option value="semantic">智能搜索</option>
-      </select>}
+        {hasSearchModes && <select className="search-mode" aria-label="搜索方式" value={searchMode}
+          onChange={(event) => onSearchModeChange(event.target.value as SearchMode)}>
+          <option value="auto">人物优先</option>
+          <option value="text">文字搜索</option>
+          <option value="name">仅搜名称</option>
+          <option value="semantic">智能搜索</option>
+        </select>}
+      </div>}
       {supportsTriage && <div className="triage-tabs" aria-label="照片预审范围">
         {([['all', '全部'], ['normal', '正常'], ['junk_suspected', '待预审']] as const).map(([value, label]) => (
           <button type="button" key={value} className={'triage-tab ' + (triageFilter === value ? 'active' : '')}
