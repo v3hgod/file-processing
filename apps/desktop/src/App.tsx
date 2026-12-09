@@ -114,6 +114,8 @@ const ACCENT_TOKEN_MAP: Record<
   },
 };
 
+const GRID_GAPS = { compact: 8, standard: 12, relaxed: 16 };
+
 function applyPreferencesToDom(prefs: UserPreferences) {
   const root = document.documentElement;
   const key = (prefs.accent_color || '#0066ff').toLowerCase();
@@ -131,14 +133,12 @@ function applyPreferencesToDom(prefs: UserPreferences) {
   root.style.setProperty('--shadow-accent', tok.shadow);
   root.style.setProperty('--grid-min', `${prefs.grid_thumb_size || 164}px`);
   root.dataset.showBadges = prefs.show_card_badges ? 'true' : 'false';
+  root.style.setProperty('--grid-gap', `${GRID_GAPS[prefs.density]}px`);
   if (prefs.density === 'compact') {
-    root.style.setProperty('--grid-gap', '8px');
     root.style.setProperty('--view-pad', '14px 16px 18px');
   } else if (prefs.density === 'relaxed') {
-    root.style.setProperty('--grid-gap', '16px');
     root.style.setProperty('--view-pad', '24px 28px 28px');
   } else {
-    root.style.setProperty('--grid-gap', '12px');
     root.style.setProperty('--view-pad', '20px 24px 24px');
   }
 }
@@ -255,7 +255,9 @@ export function App() {
   const [manualFolderPath, setManualFolderPath] = useState('');
   const [userPrefs, setUserPrefs] = useState<UserPreferences>(DEFAULT_PREFERENCES);
 
-  const refreshCore = useCallback(async () => {
+  const coreRequest = useRef(0);
+  const refreshCore = useCallback(async (refreshGallery = true) => {
+    const request = ++coreRequest.current;
     const [
       srcList,
       treeRes,
@@ -283,10 +285,14 @@ export function App() {
       api.getGalleryFacets(),
       api.listAlbumThemes(),
       api.listTagCatalog(),
-      api.getUserPreferences(),
+      refreshGallery ? api.getUserPreferences() : null,
     ]);
-    setUserPrefs(prefsRes.preferences);
-    applyPreferencesToDom(prefsRes.preferences);
+    if (refreshGallery) setLibraryRefreshToken((n) => n + 1);
+    if (request !== coreRequest.current) return;
+    if (prefsRes) {
+      setUserPrefs(prefsRes.preferences);
+      applyPreferencesToDom(prefsRes.preferences);
+    }
     setSources(srcList);
     setTreeRoots(treeRes.roots);
     setAlbums(albumRes.items);
@@ -305,8 +311,25 @@ export function App() {
         (propRes.summary.approved ?? 0),
     );
     setDedupRefreshTrigger((n) => n + 1);
-    setLibraryRefreshToken((n) => n + 1);
   }, []);
+
+  const [firstGalleryPageSettled, setFirstGalleryPageSettled] = useState(false);
+  const onGalleryPageSettled = useCallback(() => setFirstGalleryPageSettled(true), []);
+  const startedInitialStats = useRef(false);
+  useEffect(() => {
+    if (!ready || startedInitialStats.current) return;
+    const start = () => {
+      startedInitialStats.current = true;
+      void refreshCore(false).catch(err => setSidecarBanner(`加载图库统计失败：${String(err)}`));
+    };
+    if (firstGalleryPageSettled || activeView !== 'library') {
+      start();
+      return;
+    }
+    // A slow or stalled timeline should not prevent navigation or sidebar updates.
+    const timeout = setTimeout(start, 1000);
+    return () => clearTimeout(timeout);
+  }, [ready, firstGalleryPageSettled, activeView, refreshCore]);
 
   const nodeRequest = useRef(0);
   const refreshAssets = useCallback(async () => {
@@ -325,6 +348,7 @@ export function App() {
   refreshAssetsRef.current = refreshAssets;
 
   useEffect(() => {
+    let connected = false;
     let cleanupSse: (() => void) | undefined;
     let generation = 0;
     let updateCheckTimer: ReturnType<typeof setTimeout> | undefined;
@@ -336,9 +360,17 @@ export function App() {
       try {
         await initApiConnection();
         if (generation !== current) return;
-        setReady(true);
-        await refreshCoreRef.current();
+        // Apply saved geometry before the virtual grid measures its first row.
+        const prefs = await api.getUserPreferences().catch(() => null);
         if (generation !== current) return;
+        if (prefs) {
+          setUserPrefs(prefs.preferences);
+          applyPreferencesToDom(prefs.preferences);
+        }
+        const reconnecting = connected;
+        if (reconnecting) setLibraryRefreshToken((n) => n + 1);
+        connected = true;
+        setReady(true);
         setSidecarBanner(null);
 
         cleanupSse = subscribeEvents({
@@ -382,6 +414,9 @@ export function App() {
             setUpdateDownload(data as UpdateDownloadState);
           },
         });
+
+        if (reconnecting) await refreshCoreRef.current(false);
+        if (generation !== current) return;
 
         // 启动后静默检测版本更新（如果启用自动检测）
         updateCheckTimer = setTimeout(() => {
@@ -741,8 +776,12 @@ export function App() {
             />
           )}
 
-          {activeView === 'library' && (
+          {activeView === 'library' && !ready && <p role="status">正在连接本地图库…</p>}
+          {activeView === 'library' && ready && (
             <AllLibraryView
+              onPageSettled={firstGalleryPageSettled ? undefined : onGalleryPageSettled}
+              gridGap={GRID_GAPS[userPrefs.density]}
+              preferredThumbSize={userPrefs.grid_thumb_size}
               searchMode={searchMode}
               onAddFolders={handleAddFolders}
               onClearQuery={() => setQuery('')}

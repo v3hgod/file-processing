@@ -131,7 +131,6 @@
 }
 .library-scroll.scroll-view { flex: 1; min-height: 0; height: auto; padding: 14px 22px 24px; }
 .library-scroll .virtual-photo-section { position: absolute; inset-inline: 0; }
-.library-scroll .virtual-photo-row.photo-grid { gap: 7px; }
 .library-scroll .photo-card { border: 0; border-radius: 4px; box-shadow: none; background: #e9ece4; cursor: zoom-in; }
 .library-scroll .virtual-photo-grid[data-selecting="true"] .photo-card { cursor: pointer; }
 .library-scroll .photo-card:hover { transform: none; box-shadow: none; }

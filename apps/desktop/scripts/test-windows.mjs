@@ -45,6 +45,35 @@ try {
   })).ok);
   assert.equal((await fetch(baseUrl + '/api/sources/scan', { method: 'POST', headers })).status, 202);
   await card.waitFor();
+  assert.ok((await fetch(baseUrl + '/api/system/preferences', {
+    method: 'PUT', headers, body: JSON.stringify({ grid_thumb_size: 180, density: 'compact', accent_color: '#7c3aed' }),
+  })).ok);
+  // A slow sidebar must not delay the authenticated gallery's first thumbnail.
+  let releaseFacets;
+  const sidebarReady = new Promise(resolve => { releaseFacets = resolve; });
+  const facetsRoute = '**/api/gallery/facets';
+  await page.route(facetsRoute, async route => {
+    await sidebarReady;
+    await route.continue();
+  });
+  const startupRequests = [];
+  const recordTimeline = request => {
+    if (new URL(request.url()).pathname === '/api/timeline') startupRequests.push(request);
+  };
+  page.on('request', recordTimeline);
+  try {
+    await Promise.all([page.waitForRequest(facetsRoute), page.reload()]);
+    await card.locator('img').evaluate(img => img.decode());
+    assert.equal(await page.locator('.library-zoom input').inputValue(), '180');
+    assert.equal(await content.locator('.virtual-photo-row').first().evaluate(el => getComputedStyle(el).gap), '8px');
+    assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--accent')), '#7c3aed');
+    assert.equal(startupRequests.length, 1);
+    assert.ok(await startupRequests[0].headerValue('authorization') === headers.Authorization);
+  } finally {
+    releaseFacets();
+    await page.unrouteAll({ behavior: 'wait' });
+    page.off('request', recordTimeline);
+  }
   const search = page.locator('.search-input');
   const queries = [];
   page.on('request', request => {
@@ -89,9 +118,17 @@ try {
     assert.ok(media && tools && tools.x + tools.width <= width + 1);
     assert.ok(media.x + media.width <= tools.x + 1 || media.y + media.height <= tools.y + 1);
   }
+  for (const view of ['albums', 'library', 'tags', 'library']) {
+    await sidebar.locator(`[data-page="${view}"]`).click();
+  }
+  await card.waitFor();
   const previousPage = page.getByRole('button', { name: '上一页面' });
   const nextPage = page.getByRole('button', { name: '下一页面' });
   assert.ok(await nextPage.isDisabled());
+  await previousPage.click();
+  await content.getByRole('heading', { name: /照片标签/ }).waitFor();
+  await sidebar.getByText('设置', { exact: true }).click();
+  await sidebar.locator('[data-page="library"]').click();
   await previousPage.click();
   await content.getByRole('heading', { name: '系统设置' }).waitFor();
   const settingsSearch = content.getByRole('searchbox', { name: '搜索设置' });
@@ -152,6 +189,7 @@ try {
     }
     await page.keyboard.press('Escape');
     await preview.waitFor({ state: 'hidden' });
+    assert.ok(await card.first().evaluate(el => el === document.activeElement));
     await page.unroute(media);
   }
   // Optional camera fixture with a matching Apple identifier in Still.HEIC and Motion.MOV.

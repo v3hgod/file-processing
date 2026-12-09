@@ -93,6 +93,9 @@ interface AllLibraryViewProps {
   onAddFolders: () => Promise<void>;
   onClearQuery: () => void;
   hasSources: boolean;
+  preferredThumbSize: number;
+  gridGap: number;
+  onPageSettled?: () => void;
   scopeTab: LibraryScope;
   onChangeScope: (scope: LibraryScope) => void;
   onBatchTriage: (ids: string[], status: 'normal' | 'ignored') => Promise<void>;
@@ -149,6 +152,9 @@ export function AllLibraryView({
   onAddFolders,
   onClearQuery,
   hasSources,
+  preferredThumbSize,
+  gridGap,
+  onPageSettled,
 }: AllLibraryViewProps) {
   const [granularity, setGranularity] = useState<LibraryScale>('all');
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -182,7 +188,8 @@ export function AllLibraryView({
   const restoreScroll = useRef<number | null>(null);
   const restoreLoaded = useRef(0);
   const isSummary = granularity === 'year' || granularity === 'month';
-  const [thumbSize, setThumbSize] = useState(152);
+  const [zoomOverride, setThumbSize] = useState<number | null>(null);
+  const thumbSize = zoomOverride ?? preferredThumbSize;
   const [groups, setGroups] = useState<TimelineGroup[]>([]);
   const [matchedPerson, setMatchedPerson] = useState(false);
   const [total, setTotal] = useState(0);
@@ -276,12 +283,13 @@ export function AllLibraryView({
       if (!signal.aborted) setLoadError(String(error));
     } finally {
       if (!signal.aborted) {
+        onPageSettled?.();
         request.busy = false;
         setLoading(false);
         setLoadingMore(false);
       }
     }
-  }, [buildQueryParams, isSummary, total]);
+  }, [buildQueryParams, isSummary, total, onPageSettled]);
 
   const loadPagesRef = useRef(loadPages);
   useLayoutEffect(() => {
@@ -415,7 +423,7 @@ export function AllLibraryView({
       else monthSections.set(year, [period]);
     }
   }
-  const zoom = (delta: number) => setThumbSize((size) => Math.max(88, Math.min(256, size + delta)));
+  const zoom = (delta: number) => setThumbSize(Math.max(88, Math.min(256, thumbSize + delta)));
 
   return (
     <section className="library-screen" aria-label="照片图库">
@@ -454,7 +462,7 @@ export function AllLibraryView({
           <div className="library-toolbar-tools">
             {!isSummary && <div className="library-zoom" aria-label="缩略图大小">
               <button type="button" className="btn command-icon" onClick={() => zoom(-8)} disabled={thumbSize <= 88} aria-label="缩小缩略图"><ZoomOut size={16} /></button>
-              <input type="range" min={88} max={256} step={8} value={thumbSize} aria-label="缩略图大小"
+              <input type="range" min={88} max={256} step={4} value={thumbSize} aria-label="缩略图大小"
                 onChange={(event) => setThumbSize(Number(event.target.value))} />
               <button type="button" className="btn command-icon" onClick={() => zoom(8)} disabled={thumbSize >= 256} aria-label="放大缩略图"><ZoomIn size={16} /></button>
             </div>}
@@ -812,6 +820,7 @@ export function AllLibraryView({
           ) : (
             <VirtualPhotoGrid
               groups={groups}
+              gap={gridGap}
               thumbSize={thumbSize}
               originalRatio={originalRatio}
               showHeadings={granularity === 'day'}

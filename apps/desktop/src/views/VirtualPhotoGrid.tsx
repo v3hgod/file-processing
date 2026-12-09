@@ -4,7 +4,6 @@ import { ChevronRight } from 'lucide-react';
 import { PhotoCard } from '../components/PhotoCard';
 import type { AssetItem, TimelineGroup } from '../types/api';
 
-const GAP = 7;
 const HEADER = 59;
 const GROUP_GAP = 24;
 const OVERSCAN = 440;
@@ -12,6 +11,7 @@ const OVERSCAN = 440;
 interface Props {
   groups: TimelineGroup[];
   thumbSize: number;
+  gap: number;
   originalRatio: boolean;
   showHeadings: boolean;
   onOpenGroup?: (key: string) => void;
@@ -23,7 +23,7 @@ interface Props {
 }
 
 export function VirtualPhotoGrid({
-  groups, thumbSize, originalRatio, showHeadings, onOpenGroup, scrollRoot, selecting, selected, onToggle, onOpen,
+  groups, thumbSize, gap, originalRatio, showHeadings, onOpenGroup, scrollRoot, selecting, selected, onToggle, onOpen,
 }: Props) {
   const grid = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 0, top: 0, bottom: 0 });
@@ -55,8 +55,8 @@ export function VirtualPhotoGrid({
     };
   }, [scrollRoot, selecting]);
 
-  const columns = Math.max(1, Math.floor((viewport.width + GAP) / (thumbSize + GAP)));
-  const pitch = originalRatio ? thumbSize + GAP : (viewport.width + GAP) / columns;
+  const columns = Math.max(1, Math.floor((viewport.width + gap) / (thumbSize + gap)));
+  const pitch = originalRatio ? thumbSize + gap : (viewport.width + gap) / columns;
   const headingHeight = showHeadings ? HEADER : 0;
   const layout = useMemo(() => {
     let height = 0;
@@ -67,21 +67,21 @@ export function VirtualPhotoGrid({
       let occupied = 0;
       for (const asset of group.items) {
         const aspect = (asset.width ?? 1) / (asset.height || 1);
-        const width = originalRatio ? Math.min(viewport.width, Math.max(24, thumbSize * aspect)) : pitch - GAP;
-        if (row.length && (originalRatio ? occupied + GAP + width > viewport.width : row.length >= columns)) {
+        const width = originalRatio ? Math.min(viewport.width, Math.max(24, thumbSize * aspect)) : pitch - gap;
+        if (row.length && (originalRatio ? occupied + gap + width > viewport.width : row.length >= columns)) {
           rows.push(row);
           row = [];
           occupied = 0;
         }
-        occupied += width + (row.length ? GAP : 0);
+        occupied += width + (row.length ? gap : 0);
         row.push({ asset, width });
       }
       if (row.length) rows.push(row);
-      height += headingHeight + rows.length * pitch - GAP + GROUP_GAP;
+      height += headingHeight + rows.length * pitch - gap + GROUP_GAP;
       return { group, top, bottom: height, rows };
     });
     return { sections, height };
-  }, [groups, columns, pitch, viewport.width, thumbSize, originalRatio, headingHeight]);
+  }, [groups, columns, pitch, viewport.width, thumbSize, originalRatio, headingHeight, gap]);
 
   const start = viewport.top - OVERSCAN;
   const end = viewport.bottom + OVERSCAN;
@@ -135,7 +135,7 @@ export function VirtualPhotoGrid({
                 <div
                   key={row}
                   className={`photo-grid virtual-photo-row ${originalRatio ? 'original-ratio-row' : ''}`}
-                  style={{ top: headingHeight + row * pitch, gridTemplateColumns: rowItems.map(({ width }) => `${width}px`).join(' '), height: pitch - GAP }}
+                  style={{ gap, top: headingHeight + row * pitch, gridTemplateColumns: rowItems.map(({ width }) => `${width}px`).join(' '), height: pitch - gap }}
                 >
                   {rowItems.map(({ asset }) => (
                     <PhotoCard
