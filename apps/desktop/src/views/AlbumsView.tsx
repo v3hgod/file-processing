@@ -21,6 +21,7 @@ import {
 import { api, buildThumbUrl } from '../api/client';
 import { EMPTY_GALLERY_FILTER, GalleryFilterBar } from '../components/GalleryFilterBar';
 import { PhotoCard } from '../components/PhotoCard';
+import { prioritizeNames } from './nameSearch';
 import type {
   AlbumItem,
   AlbumThemeItem,
@@ -712,7 +713,7 @@ export function AlbumsView({
   }
 
   const cleanQuery = query.trim().toLowerCase();
-  const filteredAlbums = albums.filter((al) => {
+  const matches = albums.filter((al) => {
     if (albumTypeFilter !== 'all' && al.album_type !== albumTypeFilter) return false;
     if (themeFilter !== 'all' && (al.theme_category || '事件主题') !== themeFilter) return false;
     if (albumYearFilter !== 'all') {
@@ -726,6 +727,7 @@ export function AlbumsView({
     return true;
   });
 
+  const filteredAlbums = prioritizeNames(matches, cleanQuery, album => album.title);
   const smartCollections = facets?.smart_collections ?? [];
   const albumYears = facets?.years ?? [];
 

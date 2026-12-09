@@ -34,6 +34,42 @@ class CatVectors:
         return [(asset, 0.99) for asset in ("locked-cat", "burst-a", "cat") if asset in allowed_ids]
 
 
+def test_name_search_ranking_filters_and_literal_characters(tmp_path, monkeypatch):
+    settings = Settings(data_dir=tmp_path / "data")
+    app = create_app(custom_settings=settings)
+    with TestClient(app) as client:
+        app.state.vector_index = CatVectors()
+
+        def unexpected_inference(text):
+            raise AssertionError(f"Unexpected semantic search for {text}")
+
+        monkeypatch.setattr(app.state.ai_manager.clip_engine, "encode_text", unexpected_inference)
+        with get_db_connection(settings.db_path) as conn, conn:
+            for source in ("a", "b"):
+                conn.execute("INSERT INTO media_sources(id,path,label) VALUES (?,?,?)", (source, str(tmp_path / source), source))
+            for asset, source, when, ocr in (
+                ("林小满", "a", "2000", None), ("face", "b", "2001", None),
+                ("林小满_100%", "a", "2002", None), ("合影林小满", "a", "2003", None),
+                ("note", "a", "2025", "林小满"), ("other", "a", "2026", None),
+            ):
+                add_photo(conn, tmp_path / "林小满", asset, source, when, None, None, None, ocr, None)
+            conn.execute("INSERT INTO people(id,name,display_label) VALUES ('p','林小满','人物1')")
+            conn.executemany("""INSERT INTO asset_faces(id,asset_id,person_id,bbox_x,bbox_y,bbox_w,bbox_h,
+                det_score,face_area_ratio,embedding_blob) VALUES (?,'face','p',0,0,1,1,1,1,X'00')""",
+                [("f1",), ("f2",)])
+            # Search also works when an older library's FTS row lacks the person's updated name.
+        params = {"q": "林小满", "search_mode": "text", "granularity": "all", "limit": 2}
+        ranked = []
+        for offset in (0, 2, 4):
+            page = client.get("/api/timeline", params={**params, "offset": offset}).json()
+            assert page["total"] == 5
+            ranked.extend(item["id"] for group in page["groups"] for item in group["items"])
+        assert ranked == ["face", "林小满", "林小满_100%", "合影林小满", "note"]
+        for query, expected in (("林小满", ranked[1:4]), ("_100%", ["林小满_100%"]), ("没有此人", [])):
+            result = client.post("/api/search", json={"query": query, "source_id": "a", "search_mode": "name"}).json()
+            assert [item["id"] for item in result["items"]] == expected
+
+
 def test_shared_gallery_search_map_and_burst_album(tmp_path: Path, monkeypatch) -> None:
     settings = Settings(data_dir=tmp_path / "data")
     app = create_app(custom_settings=settings)

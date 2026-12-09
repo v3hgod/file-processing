@@ -28,6 +28,7 @@ import type {
   AlbumItem,
   AssetItem,
   GalleryFacets,
+  SearchMode,
   GalleryFilterState,
   LibraryScale,
   LibrarySummary,
@@ -97,6 +98,7 @@ interface AllLibraryViewProps {
   onBatchTriage: (ids: string[], status: 'normal' | 'ignored') => Promise<void>;
   onBatchTrashJunk: (ids: string[]) => Promise<void>;
   query: string;
+  searchMode: SearchMode;
   facets: GalleryFacets | null;
   filter: GalleryFilterState;
   onChangeFilter: (next: GalleryFilterState) => void;
@@ -125,6 +127,7 @@ function flattenNodes(roots: TaxonomyNode[]): Array<{ id: string; label: string 
 
 export function AllLibraryView({
   query,
+  searchMode,
   facets,
   filter,
   onChangeFilter,
@@ -206,6 +209,7 @@ export function AllLibraryView({
       granularity,
       summary: isSummary,
       q: query.trim() || undefined,
+      searchMode: query.trim() ? searchMode : undefined,
       sourceId: filter.sourceId || undefined,
       device: filter.device || undefined,
       mediaKind: filter.mediaKind !== 'all' ? filter.mediaKind : undefined,
@@ -220,7 +224,7 @@ export function AllLibraryView({
       limit: PAGE_SIZE,
       offset: offsetVal,
     }),
-    [scopeTab, granularity, isSummary, query, filter],
+    [scopeTab, granularity, isSummary, query, filter, searchMode],
   );
 
   const scopeKey = JSON.stringify(buildQueryParams(0));

@@ -22,6 +22,7 @@ import type {
   RenamePreviewItem,
   RenameVariable,
   ScanStatus,
+  SearchMode,
   SimilarPersonPair,
   SystemOverview,
   TagDefinition,
@@ -168,6 +169,7 @@ export const api = {
     return apiFetch<{ total: number; items: AssetItem[] }>(`/api/assets?${sp.toString()}`);
   },
   getTimeline: (params: {
+    searchMode?: SearchMode;
     triageStatus?: string;
     granularity?: LibraryScale;
     q?: string;
@@ -193,6 +195,7 @@ export const api = {
       offset: String(params.offset ?? 0),
     });
     if (params.q) sp.set('q', params.q);
+    if (params.q && params.searchMode) sp.set('search_mode', params.searchMode);
     if (params.sourceId) sp.set('source_id', params.sourceId);
     if (params.device) sp.set('device', params.device);
     if (params.mediaKind && params.mediaKind !== 'all') sp.set('media_kind', params.mediaKind);
@@ -431,6 +434,7 @@ export const api = {
       method: 'POST', body: JSON.stringify({ group_id: groupId, asset_ids: ids, cover_id: coverId }),
     }),
   search: (payload: {
+    search_mode?: SearchMode;
     query?: string;
     node_id?: string;
     album_id?: string;

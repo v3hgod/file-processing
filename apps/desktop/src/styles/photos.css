@@ -65,6 +65,7 @@
 }
 
 .command-title { font-size: 14px; font-weight: 700; }
+.search-mode { height: 34px; padding: 0 6px; font: inherit; color: var(--text-primary); background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px; }
 .photo-command-bar .search-wrap { flex: 1; max-width: 410px; min-width: 90px; margin-inline: auto; }
 .photo-command-bar .search-input { background: #f0f2ed; border-color: transparent; border-radius: 8px; box-shadow: none; }
 .photo-command-bar .search-input:focus { background: #fff; border-color: var(--photo-teal); box-shadow: 0 0 0 3px #17636521; }

@@ -1,4 +1,5 @@
 import { PlacesMap } from './PlacesMap';
+import { prioritizeNames } from './nameSearch';
 import { useCallback, useEffect, useState } from 'react';
 import {
   ChevronRight,
@@ -361,7 +362,7 @@ export function PeopleView({
   }
 
   const cleanQ = query.trim().toLowerCase();
-  const displayPeople = effectivePeople.filter((person) => {
+  const matches = effectivePeople.filter((person) => {
     if (showHidden) {
       if (!person.is_hidden) return false;
     } else if (onlyFrequent && !cleanQ && !person.name && person.asset_count < 2) {
@@ -372,6 +373,8 @@ export function PeopleView({
     }
     return true;
   });
+
+  const displayPeople = prioritizeNames(matches, cleanQ, person => person.name || person.display_label);
 
   const handleSmartRecluster = async () => {
     setReclustering(true);

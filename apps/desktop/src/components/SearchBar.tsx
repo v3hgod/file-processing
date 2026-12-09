@@ -12,7 +12,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import type { ActiveView, AiStatus, ScanStatus, UpdateCheckResult } from '../types/api';
+import type { ActiveView, AiStatus, ScanStatus, SearchMode, UpdateCheckResult } from '../types/api';
 
 interface SearchBarProps {
   activeView: ActiveView;
@@ -20,6 +20,8 @@ interface SearchBarProps {
   onToggleSidebar: () => void;
   query: string;
   onQueryChange: (q: string) => void;
+  searchMode: SearchMode;
+  onSearchModeChange: (mode: SearchMode) => void;
   triageFilter: 'all' | 'normal' | 'junk_suspected';
   onTriageChange: (mode: 'all' | 'normal' | 'junk_suspected') => void;
   scanStatus: ScanStatus | null;
@@ -80,6 +82,8 @@ export function SearchBar({
   onToggleSidebar,
   query,
   onQueryChange,
+  searchMode,
+  onSearchModeChange,
   triageFilter,
   onTriageChange,
   scanStatus,
@@ -100,6 +104,9 @@ export function SearchBar({
   const menuRef = useRef<HTMLDivElement>(null);
   const moreButton = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const composing = useRef(false);
+  const [compositionText, setCompositionText] = useState<string | null>(null);
+  const hasSearchModes = activeView === 'library' || activeView === 'mindmap';
   const aiProgress = aiStatus?.progress;
   const pendingStage2 = aiStatus?.counts.pending_stage2 ?? 0;
   const pendingOcr = aiStatus?.counts.ocr_pending ?? 0;
@@ -159,8 +166,19 @@ export function SearchBar({
       {supportsSearch && (
         <div className="search-wrap">
           <Search size={15} className="search-icon" aria-hidden="true" />
-          <input ref={inputRef} className="search-input" value={query} aria-label={meta.title + '搜索'}
-            onChange={(event) => onQueryChange(event.target.value)} placeholder={meta.searchPlaceholder} />
+          <input ref={inputRef} className="search-input" value={compositionText ?? query} aria-label={meta.title + '搜索'}
+            onCompositionStart={(event) => { composing.current = true; setCompositionText(event.currentTarget.value); }}
+            onCompositionEnd={(event) => {
+              composing.current = false;
+              setCompositionText(null);
+              onQueryChange(event.currentTarget.value);
+            }}
+            onChange={(event) => composing.current ? setCompositionText(event.target.value) : onQueryChange(event.target.value)}
+            placeholder={hasSearchModes ? {
+              text: '搜索文件名、人物、地点或图中文字',
+              name: '输入文件名或人物姓名',
+              semantic: '描述照片内容，如「海边日落」',
+            }[searchMode] : meta.searchPlaceholder} />
           {query ? (
             <button type="button" onClick={() => onQueryChange('')} className="search-clear-btn" aria-label="清空搜索">
               <X size={14} />
@@ -169,6 +187,12 @@ export function SearchBar({
         </div>
       )}
 
+      {hasSearchModes && <select className="search-mode" aria-label="搜索方式" value={searchMode}
+        onChange={(event) => onSearchModeChange(event.target.value as SearchMode)}>
+        <option value="text">文字搜索</option>
+        <option value="name">仅搜名称</option>
+        <option value="semantic">智能搜索</option>
+      </select>}
       {supportsTriage && <div className="triage-tabs" aria-label="照片预审范围">
         {([['all', '全部'], ['normal', '正常'], ['junk_suspected', '待预审']] as const).map(([value, label]) => (
           <button type="button" key={value} className={'triage-tab ' + (triageFilter === value ? 'active' : '')}

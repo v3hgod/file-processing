@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.db.fts_sync import sync_asset_fts
 from app.db.session import get_db_connection
-from app.routers.assets import photo_search_candidates, query_assets_shared
+from app.routers.assets import SearchMode, photo_search_candidates, query_assets_shared
 from app.services.album_clusterer import recluster_event_albums
 from app.services.events import event_bus
 
@@ -61,6 +61,7 @@ class SmartCurateAlbumRequest(BaseModel):
 
 
 class SearchRequest(BaseModel):
+    search_mode: SearchMode = "semantic"
     query: str | None = None
     node_id: str | None = None
     album_id: str | None = None
@@ -996,9 +997,10 @@ def unified_search(payload: SearchRequest, request: Request) -> dict:
     date_to=payload.date_to,
     )
     with get_db_connection(settings.db_path) as conn:
-        scores = photo_search_candidates(conn, request, payload.query, scope)
+        scores = photo_search_candidates(conn, request, payload.query, scope) if payload.search_mode == "semantic" else {}
         total, items = query_assets_shared(
-            conn, **scope, q=payload.query, semantic_ids=list(scores), limit=payload.limit, offset=payload.offset
+            conn, **scope, q=payload.query, semantic_ids=list(scores), search_mode=payload.search_mode,
+            limit=payload.limit, offset=payload.offset,
         )
     for item in items:
         if item["id"] in scores:

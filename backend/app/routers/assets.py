@@ -6,7 +6,7 @@ import mimetypes
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
@@ -20,6 +20,7 @@ from app.services.events import event_bus
 from app.services.taxonomy_service import get_descendant_ids
 
 router = APIRouter(tags=["assets"])
+SearchMode = Literal["text", "name", "semantic"]
 
 
 class AssignNodeRequest(BaseModel):
@@ -67,6 +68,8 @@ def query_assets_shared(
     q: str | None = None,
     asset_ids_filter: list[str] | None = None,
     semantic_ids: list[str] | None = None,
+    search_mode: SearchMode = "semantic",
+    rank_names: bool = True,
     ids_only: bool = False,
     summary_granularity: str | None = None,
     limit: int = 120,
@@ -211,17 +214,42 @@ def query_assets_shared(
         where.append("a.captured_at <= ?")
         params.append(date_to)
 
+    order_prefix = ""
+    order_params: list[str] = []
     if q and q.strip():
-        fts_query = build_fts_match_query(q)
-        like_val = f"%{q.strip()}%"
-        text_conditions = ["a.file_name LIKE ?", "a.current_path LIKE ?"]
-        params.extend([like_val, like_val])
+        term = q.strip()
+        literal = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        contains = f"%{literal}%"
+        prefix = literal + "%"
+        joins.append("""
+            LEFT JOIN (
+                SELECT af.asset_id, MIN(CASE
+                    WHEN COALESCE(NULLIF(p.name, ''), p.display_label) = ? COLLATE NOCASE THEN 0
+                    WHEN COALESCE(NULLIF(p.name, ''), p.display_label) LIKE ? ESCAPE '!' THEN 1
+                    ELSE 2 END) AS priority
+                FROM people p JOIN asset_faces af ON af.person_id = p.id
+                WHERE p.merged_into_id IS NULL
+                  AND COALESCE(NULLIF(p.name, ''), p.display_label) LIKE ? ESCAPE '!'
+                GROUP BY af.asset_id
+            ) named ON named.asset_id = a.id""")
+        params = [term, prefix, contains, *params]
+        text_conditions = ["a.file_name LIKE ? ESCAPE '!'", "named.priority IS NOT NULL"]
+        params.append(contains)
+        if search_mode != "name" and (search_mode == "semantic" or "/" in term or "\\" in term):
+            text_conditions.append("a.current_path LIKE ? ESCAPE '!'")
+            params.append(contains)
+        if rank_names:
+            order_prefix = """MIN(COALESCE(named.priority, 3), CASE
+                WHEN a.file_name = ? COLLATE NOCASE OR a.file_name = (? || '.' || a.extension) COLLATE NOCASE THEN 0
+                WHEN a.file_name LIKE ? ESCAPE '!' THEN 1
+                WHEN a.file_name LIKE ? ESCAPE '!' THEN 2 ELSE 3 END),"""
+            order_params = [term, term, prefix, contains]
         # OCR often joins invoice numbers to adjacent words. FTS token
         # boundaries then hide even an exact sequence of digits.
-        digits = q.strip()
-        if len(digits) >= 3 and digits.isascii() and digits.isdecimal():
+        if search_mode != "name" and len(term) >= 3 and term.isascii() and term.isdecimal():
             text_conditions.append("instr(pd.ocr_text, ?) > 0")
-            params.append(digits)
+            params.append(term)
+        fts_query = build_fts_match_query(term) if search_mode != "name" else ""
         if fts_query:
             text_conditions.append("a.id IN (SELECT asset_id FROM assets_fts WHERE assets_fts MATCH ?)")
             params.append(fts_query)
@@ -289,10 +317,10 @@ def query_assets_shared(
         FROM assets a
         {join_sql}
         WHERE {where_sql}
-        ORDER BY COALESCE(a.captured_at, a.file_mtime) DESC, a.created_at DESC, a.id DESC
+        ORDER BY {order_prefix} COALESCE(a.captured_at, a.file_mtime) DESC, a.created_at DESC, a.id DESC
         LIMIT ? OFFSET ?
         """,
-        [*params, limit, offset],
+        [*params, *order_params, limit, offset],
     ).fetchall()
 
     tags_map: dict[str, list[str]] = {}
@@ -458,6 +486,7 @@ def get_timeline(
     locked_only: bool | None = None,
     q: str | None = None,
     summary: bool = False,
+    search_mode: SearchMode = "semantic",
     limit: int = Query(default=300, ge=1, le=600),
     offset: int = Query(default=0, ge=0),
 ) -> dict:
@@ -478,11 +507,11 @@ def get_timeline(
             locked_only=locked_only,
             triage_status=triage_status,
         )
-        scores = photo_search_candidates(conn, request, q, scope)
+        scores = photo_search_candidates(conn, request, q, scope) if search_mode == "semantic" else {}
         summary_kind = granularity if summary and granularity in {"year", "month"} else None
         total, items = query_assets_shared(
             conn, **scope, q=q, semantic_ids=list(scores), summary_granularity=summary_kind,
-            limit=limit, offset=offset,
+            limit=limit, offset=offset, search_mode=search_mode, rank_names=granularity == "all",
         )
         if summary_kind:
             return {"total": total, "years": [], "groups": [], "summaries": items}

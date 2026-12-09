@@ -23,6 +23,7 @@ import type {
   PersonItem,
   PlacesStats,
   ScanStatus,
+  SearchMode,
   SystemOverview,
   TagDefinition,
   TaxonomyNode,
@@ -148,6 +149,7 @@ export function App() {
   const [activeView, setActiveView] = useState<ActiveView>('library');
 
   const [query, setQuery] = useState('');
+  const [searchMode, setSearchMode] = useState<SearchMode>('text');
   const [triageFilter, setTriageFilter] = useState<'all' | 'normal' | 'junk_suspected'>('all');
 
   const [overview, setOverview] = useState<SystemOverview | null>(null);
@@ -301,10 +303,10 @@ export function App() {
     const request = ++nodeRequest.current;
     const trimmed = query.trim();
     const nodeRes = trimmed
-      ? await api.search({ query: trimmed, node_id: selectedNodeId ?? undefined, triage_status: triageFilter })
+      ? await api.search({ query: trimmed, search_mode: searchMode, node_id: selectedNodeId ?? undefined, triage_status: triageFilter })
       : await api.listAssets({ node_id: selectedNodeId ?? undefined, triage_status: triageFilter, limit: 240 });
     if (request === nodeRequest.current) setNodeAssets(nodeRes.items);
-  }, [activeView, selectedNodeId, triageFilter, query]);
+  }, [activeView, selectedNodeId, triageFilter, query, searchMode]);
 
   const refreshCoreRef = useRef(refreshCore);
   refreshCoreRef.current = refreshCore;
@@ -643,6 +645,8 @@ export function App() {
           activeView={activeView}
           query={query}
           onQueryChange={setQuery}
+          searchMode={searchMode}
+          onSearchModeChange={setSearchMode}
           triageFilter={triageFilter}
           onTriageChange={setTriageFilter}
           scanStatus={scanStatus}
@@ -725,6 +729,7 @@ export function App() {
 
           {activeView === 'library' && (
             <AllLibraryView
+              searchMode={searchMode}
               onAddFolders={handleAddFolders}
               onClearQuery={() => setQuery('')}
               hasSources={sources.length > 0}

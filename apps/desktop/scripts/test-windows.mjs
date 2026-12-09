@@ -46,6 +46,25 @@ try {
   assert.equal((await fetch(baseUrl + '/api/sources/scan', { method: 'POST', headers })).status, 202);
   await card.waitFor();
   const search = page.locator('.search-input');
+  const queries = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/timeline' && url.searchParams.has('q')) queries.push(url.searchParams);
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await search.focus();
+  await cdp.send('Input.imeSetComposition', { text: 'lin', selectionStart: 3, selectionEnd: 3 });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.ok(!queries.some(params => params.get('q') === 'lin'));
+  await cdp.send('Input.insertText', { text: '林' });
+  await content.locator('.library-empty').waitFor();
+  assert.ok(queries.some(params => params.get('q') === '林' && params.get('search_mode') === 'text'));
+  const mode = page.getByRole('combobox', { name: '搜索方式' });
+  await mode.selectOption('name');
+  await search.fill('sample.png');
+  await card.waitFor();
+  assert.ok(queries.some(params => params.get('q') === 'sample.png' && params.get('search_mode') === 'name'));
+  await mode.selectOption('text');
   await search.fill('unmatched');
   await content.locator('.library-empty').waitFor();
   await search.fill('');
