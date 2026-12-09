@@ -149,7 +149,7 @@ export function App() {
   const [activeView, setActiveView] = useState<ActiveView>('library');
 
   const [query, setQuery] = useState('');
-  const [searchMode, setSearchMode] = useState<SearchMode>('text');
+  const [searchMode, setSearchMode] = useState<SearchMode>('auto');
   const [triageFilter, setTriageFilter] = useState<'all' | 'normal' | 'junk_suspected'>('all');
 
   const [overview, setOverview] = useState<SystemOverview | null>(null);

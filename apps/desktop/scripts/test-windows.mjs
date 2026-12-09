@@ -58,7 +58,7 @@ try {
   assert.ok(!queries.some(params => params.get('q') === 'lin'));
   await cdp.send('Input.insertText', { text: '林' });
   await content.locator('.library-empty').waitFor();
-  assert.ok(queries.some(params => params.get('q') === '林' && params.get('search_mode') === 'text'));
+  assert.ok(queries.some(params => params.get('q') === '林' && params.get('search_mode') === 'auto'));
   const mode = page.getByRole('combobox', { name: '搜索方式' });
   await mode.selectOption('name');
   await search.fill('sample.png');

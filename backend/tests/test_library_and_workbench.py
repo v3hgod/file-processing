@@ -65,6 +65,17 @@ def test_name_search_ranking_filters_and_literal_characters(tmp_path, monkeypatc
             assert page["total"] == 5
             ranked.extend(item["id"] for group in page["groups"] for item in group["items"])
         assert ranked == ["face", "林小满", "林小满_100%", "合影林小满", "note"]
+        automatic = {**params, "search_mode": "auto"}
+        exact = client.get("/api/timeline", params=automatic).json()
+        assert exact["matched_person"] and exact["total"] == 1
+        assert [item["id"] for item in exact["groups"][0]["items"]] == ["face"]
+        # A source with only OCR or filename matches must stay empty.
+        assert client.post("/api/search", json={"query": "林小满", "search_mode": "auto", "source_id": "a"}).json()["total"] == 0
+        assert client.post("/api/search", json={"query": "林小满", "search_mode": "auto"}).json()["total"] == 1
+        summary = client.get("/api/timeline", params={**automatic, "granularity": "year", "summary": True}).json()
+        assert summary["matched_person"] and [(p["key"], p["count"]) for p in summary["summaries"]] == [("2001", 1)]
+        filename = client.get("/api/timeline", params={**automatic, "q": "林小满.jpg"}).json()
+        assert not filename["matched_person"] and filename["groups"][0]["items"][0]["id"] == "林小满"
         for query, expected in (("林小满", ranked[1:4]), ("_100%", ["林小满_100%"]), ("没有此人", [])):
             result = client.post("/api/search", json={"query": query, "source_id": "a", "search_mode": "name"}).json()
             assert [item["id"] for item in result["items"]] == expected

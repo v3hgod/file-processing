@@ -184,6 +184,7 @@ export function AllLibraryView({
   const isSummary = granularity === 'year' || granularity === 'month';
   const [thumbSize, setThumbSize] = useState(152);
   const [groups, setGroups] = useState<TimelineGroup[]>([]);
+  const [matchedPerson, setMatchedPerson] = useState(false);
   const [total, setTotal] = useState(0);
   const [loadedCount, setLoadedCount] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -245,6 +246,7 @@ export function AllLibraryView({
         const limit = mode === 'next' ? PAGE_SIZE : Math.min(600, Math.max(PAGE_SIZE, target - offset));
         const page = await api.getTimeline({ ...buildQueryParams(offset), limit }, signal);
         if (signal.aborted) return;
+        setMatchedPerson(page.matched_person === true);
         const periodItems = page.summaries ?? [];
         const count = isSummary ? periodItems.length : page.groups.reduce((sum, group) => sum + group.items.length, 0);
         offset += count;
@@ -292,6 +294,7 @@ export function AllLibraryView({
     const scopeChanged = scopeKey !== queryRef.current;
     queryRef.current = scopeKey;
     if (scopeChanged) {
+      setMatchedPerson(false);
       setGroups([]);
       setSummaries([]);
       setTotal(0);
@@ -434,7 +437,7 @@ export function AllLibraryView({
               <ArrowLeft size={17} />
             </button>}
             <div className="library-toolbar-caption">
-              <strong>{periodLabel ? formatLibraryDate(periodLabel) : query.trim() ? '搜索结果'
+              <strong>{periodLabel ? formatLibraryDate(periodLabel) : query.trim() ? (matchedPerson ? `人物 · ${query.trim()}` : '搜索结果')
                 : granularity === 'year' ? '按年浏览' : granularity === 'month' ? '按月浏览'
                   : granularity === 'day' ? '按日浏览' : mediaCategory?.heading ?? '筛选结果'}</strong>
               <small>{total.toLocaleString('zh-CN')} {isSummary ? '个时段' : countUnit}</small>

@@ -175,6 +175,7 @@ export function SearchBar({
             }}
             onChange={(event) => composing.current ? setCompositionText(event.target.value) : onQueryChange(event.target.value)}
             placeholder={hasSearchModes ? {
+              auto: '输入人物全名、文件名或关键词',
               text: '搜索文件名、人物、地点或图中文字',
               name: '输入文件名或人物姓名',
               semantic: '描述照片内容，如「海边日落」',
@@ -189,6 +190,7 @@ export function SearchBar({
 
       {hasSearchModes && <select className="search-mode" aria-label="搜索方式" value={searchMode}
         onChange={(event) => onSearchModeChange(event.target.value as SearchMode)}>
+        <option value="auto">人物优先</option>
         <option value="text">文字搜索</option>
         <option value="name">仅搜名称</option>
         <option value="semantic">智能搜索</option>

@@ -148,7 +148,7 @@ export interface TimelineGroup {
 }
 
 export type LibraryScale = 'year' | 'month' | 'day' | 'all';
-export type SearchMode = 'text' | 'name' | 'semantic';
+export type SearchMode = 'auto' | 'text' | 'name' | 'semantic';
 
 export interface LibrarySummary {
   key: string;

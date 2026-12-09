@@ -208,7 +208,7 @@ export const api = {
     if (params.day && params.day !== 'all') sp.set('day', params.day);
     if (params.summary) sp.set('summary', 'true');
     if (params.lockedOnly !== undefined) sp.set('locked_only', String(params.lockedOnly));
-    return apiFetch<{ total: number; years: string[]; groups: TimelineGroup[]; summaries?: LibrarySummary[] }>(
+    return apiFetch<{ total: number; years: string[]; groups: TimelineGroup[]; matched_person?: boolean; summaries?: LibrarySummary[] }>(
       `/api/timeline?${sp.toString()}`,
       { signal },
     );

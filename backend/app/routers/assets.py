@@ -20,7 +20,7 @@ from app.services.events import event_bus
 from app.services.taxonomy_service import get_descendant_ids
 
 router = APIRouter(tags=["assets"])
-SearchMode = Literal["text", "name", "semantic"]
+SearchMode = Literal["auto", "text", "name", "semantic"]
 
 
 class AssignNodeRequest(BaseModel):
@@ -41,6 +41,16 @@ class LockAssetRequest(BaseModel):
 class BatchLockAssetsRequest(BaseModel):
     asset_ids: list[str] = Field(..., min_length=1)
     is_locked: bool
+
+
+def exact_people(conn: sqlite3.Connection, query: str | None, mode: SearchMode) -> list[str]:
+    if mode != "auto" or not query or not query.strip():
+        return []
+    rows = conn.execute(
+        "SELECT id FROM people WHERE merged_into_id IS NULL AND name = ? COLLATE NOCASE",
+        (query.strip(),),
+    )
+    return [row["id"] for row in rows]
 
 
 def query_assets_shared(
@@ -70,6 +80,7 @@ def query_assets_shared(
     semantic_ids: list[str] | None = None,
     search_mode: SearchMode = "semantic",
     rank_names: bool = True,
+    exact_person_ids: list[str] | None = None,
     ids_only: bool = False,
     summary_granularity: str | None = None,
     limit: int = 120,
@@ -216,7 +227,11 @@ def query_assets_shared(
 
     order_prefix = ""
     order_params: list[str] = []
-    if q and q.strip():
+    if exact_person_ids:
+        placeholders = ",".join("?" for _ in exact_person_ids)
+        where.append(f"a.id IN (SELECT asset_id FROM asset_faces WHERE person_id IN ({placeholders}))")
+        params.extend(exact_person_ids)
+    elif q and q.strip():
         term = q.strip()
         literal = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
         contains = f"%{literal}%"
@@ -507,14 +522,15 @@ def get_timeline(
             locked_only=locked_only,
             triage_status=triage_status,
         )
+        matched = exact_people(conn, q, search_mode)
         scores = photo_search_candidates(conn, request, q, scope) if search_mode == "semantic" else {}
         summary_kind = granularity if summary and granularity in {"year", "month"} else None
         total, items = query_assets_shared(
             conn, **scope, q=q, semantic_ids=list(scores), summary_granularity=summary_kind,
-            limit=limit, offset=offset, search_mode=search_mode, rank_names=granularity == "all",
+            limit=limit, offset=offset, search_mode=search_mode, rank_names=granularity == "all", exact_person_ids=matched,
         )
         if summary_kind:
-            return {"total": total, "years": [], "groups": [], "summaries": items}
+            return {"total": total, "years": [], "groups": [], "summaries": items, "matched_person": bool(matched)}
         year_rows = conn.execute(
             """
             SELECT DISTINCT substr(COALESCE(captured_at, file_mtime), 1, 4) AS y
@@ -548,7 +564,7 @@ def get_timeline(
         {"year_month": g["year_month"], "label": g["label"], "count": len(g["items"]), "items": g["items"]}
         for g in groups_map.values()
     ]
-    return {"total": total, "years": years, "groups": groups}
+    return {"total": total, "years": years, "groups": groups, "matched_person": bool(matched)}
 
 
 @router.get("/api/assets/{asset_id}/ocr")
