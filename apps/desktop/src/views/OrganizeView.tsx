@@ -231,8 +231,8 @@ export function OrganizeView({
   }, [batches, batchStatusFilter]);
 
   return (
-    <div className="scroll-view" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+    <div className="scroll-view tool-page">
+      <div className="tool-heading-row tool-header">
         <div>
           <h1 className="workspace-title">整理工作台</h1>
           <div style={{ fontSize: 12.5, color: '#64748b', marginTop: 4 }}>

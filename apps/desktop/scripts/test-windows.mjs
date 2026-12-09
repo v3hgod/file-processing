@@ -79,11 +79,28 @@ try {
     await sidebar.locator('.nav-btn').filter({ has: page.getByText(label, { exact: true }) }).click();
     await (marker.startsWith('.') ? content.locator(marker) : content.getByText(marker).first()).waitFor();
   }
+  for (const width of [1120, 1440]) {
+    await app.evaluate(({ BrowserWindow }, width) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(width, 780);
+    }, width);
+    await page.waitForFunction(width => innerWidth === width, width);
+    const media = await content.locator('.library-media-categories').boundingBox();
+    const tools = await content.locator('.library-toolbar-tools').boundingBox();
+    assert.ok(media && tools && tools.x + tools.width <= width + 1);
+    assert.ok(media.x + media.width <= tools.x + 1 || media.y + media.height <= tools.y + 1);
+  }
   const previousPage = page.getByRole('button', { name: '上一页面' });
   const nextPage = page.getByRole('button', { name: '下一页面' });
   assert.ok(await nextPage.isDisabled());
   await previousPage.click();
   await content.getByRole('heading', { name: '系统设置' }).waitFor();
+  const settingsSearch = content.getByRole('searchbox', { name: '搜索设置' });
+  await settingsSearch.fill('无匹配项-xyz');
+  await content.getByText('没有匹配的设置项').waitFor();
+  await content.getByRole('button', { name: '显示全部设置' }).click();
+  await content.getByRole('button', { name: '整理与命名', exact: true }).click();
+  assert.equal(await content.locator('.settings-card').count(), 1);
+  assert.equal(await content.getAttribute('data-backward'), 'true');
   await nextPage.click();
   await card.waitFor();
   await previousPage.click();

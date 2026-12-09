@@ -103,7 +103,7 @@ export function Sidebar({
         {navGroups.map((group) => (
           <div key={group.title} className="nav-group">
             <div className="nav-section-label">{group.title}</div>
-            <nav className="nav-list">
+            <nav className="nav-list" aria-label={group.title}>
               {group.items.map((item) => {
                 const Icon = item.icon;
                 return (

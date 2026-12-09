@@ -432,6 +432,14 @@ export function AllLibraryView({
               <small>{total.toLocaleString('zh-CN')} {isSummary ? '个时段' : countUnit}</small>
             </div>
           </div>
+          <div className="photos-segments" role="group" aria-label="图库时间视图">
+            {([['year', '年'], ['month', '月'], ['day', '日'], ['all', '网格']] as const).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={granularity === value}
+                onClick={() => chooseScale(value)}>{label}</button>
+            ))}
+          </div>
+        </div>
+        <div className="library-toolbar-main">
           <div className="library-media-categories" role="group" aria-label="图库媒体分类">
             {MEDIA_CATEGORIES.map(({ kind, label, Icon }) => (
               <button key={kind} type="button" aria-pressed={filter.mediaKind === kind}
@@ -441,14 +449,6 @@ export function AllLibraryView({
                 }}>
                 <Icon size={17} aria-hidden="true" />{label}
               </button>
-            ))}
-          </div>
-        </div>
-        <div className="library-toolbar-main">
-          <div className="photos-segments" role="group" aria-label="图库时间视图">
-            {([['year', '年'], ['month', '月'], ['day', '日'], ['all', '网格']] as const).map(([value, label]) => (
-              <button key={value} type="button" aria-pressed={granularity === value}
-                onClick={() => chooseScale(value)}>{label}</button>
             ))}
           </div>
           <div className="library-toolbar-tools">

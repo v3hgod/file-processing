@@ -236,7 +236,7 @@ export function HomeView({
 
       {/* 4-Column Stitch KPI Stat Cards */}
       <section className="kpi-grid">
-        <div className="kpi-card" onClick={() => onJumpView('library')}>
+        <button type="button" className="kpi-card" onClick={() => onJumpView('library')}>
           <div className="kpi-card-head">
             <span>已纳管照片总数</span>
             <span className="kpi-icon-badge" style={{ background: '#eef4ff', color: '#0066ff' }}>
@@ -253,9 +253,9 @@ export function HomeView({
             </span>
             <span className="tabular-nums">{overview?.cities_count ?? 0} 城</span>
           </div>
-        </div>
+        </button>
 
-        <div className="kpi-card" onClick={() => onJumpView('mindmap')}>
+        <button type="button" className="kpi-card" onClick={() => onJumpView('mindmap')}>
           <div className="kpi-card-head">
             <span>分类脑图与目录</span>
             <span className="kpi-icon-badge" style={{ background: '#ecfdf5', color: '#059669' }}>
@@ -269,9 +269,9 @@ export function HomeView({
           <div className="kpi-foot" style={{ color: '#047857' }}>
             <span>进入彩色脑图 · 支持拖拽与批量改名</span>
           </div>
-        </div>
+        </button>
 
-        <div className="kpi-card" onClick={() => onJumpView('dedup')}>
+        <button type="button" className="kpi-card" onClick={() => onJumpView('dedup')}>
           <div className="kpi-card-head">
             <span>待清理重复照片</span>
             <span className="kpi-icon-badge" style={{ background: '#fff7ed', color: '#ea580c' }}>
@@ -297,9 +297,9 @@ export function HomeView({
               可省 {formatBytes(overview?.dedup_reclaimable_bytes ?? 0)}
             </span>
           </div>
-        </div>
+        </button>
 
-        <div className="kpi-card" onClick={() => onJumpView('organize')}>
+        <button type="button" className="kpi-card" onClick={() => onJumpView('organize')}>
           <div className="kpi-card-head">
             <span>智能整理方案</span>
             <span className="kpi-icon-badge" style={{ background: '#f5f3ff', color: '#7c3aed' }}>
@@ -313,7 +313,7 @@ export function HomeView({
           <div className="kpi-foot">
             <span>先预演目标路径，支持一键全批撤销</span>
           </div>
-        </div>
+        </button>
       </section>
 
       {/* Mid 2-Column Workspace Panels */}

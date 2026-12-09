@@ -138,7 +138,7 @@ export function RenameModal({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
           <div>
             <div style={{ fontSize: 16.5, fontWeight: 800, color: 'var(--text-primary)' }}>
-              ✨ 按场景、属性与类型一键规则命名
+              按规则命名
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4, flexWrap: 'wrap' }}>
               <span

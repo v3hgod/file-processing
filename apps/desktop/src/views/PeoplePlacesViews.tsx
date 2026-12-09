@@ -400,16 +400,8 @@ export function PeopleView({
   };
 
   return (
-    <div className="scroll-view" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 10,
-        }}
-      >
+    <div className="scroll-view tool-page">
+      <div className="tool-heading-row tool-header">
         <div>
           <h1 className="workspace-title">
             {showHidden

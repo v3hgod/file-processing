@@ -146,17 +146,17 @@ function applyPreferencesToDom(prefs: UserPreferences) {
 export function App() {
   const [ready, setReady] = useState(false);
   const [sidecarBanner, setSidecarBanner] = useState<string | null>(null);
-  const [navigation, setNavigation] = useState<{ pages: ActiveView[]; index: number }>({ pages: ['library'], index: 0 });
+  const [navigation, setNavigation] = useState<{ pages: ActiveView[]; index: number; backward: boolean }>({ backward: false, pages: ['library'], index: 0 });
   const activeView = navigation.pages[navigation.index];
   const setActiveView = useCallback((view: ActiveView) => {
     setNavigation(current => {
       if (current.pages[current.index] === view) return current;
       const pages = [...current.pages.slice(0, current.index + 1), view].slice(-40);
-      return { pages, index: pages.length - 1 };
+      return { pages, index: pages.length - 1, backward: false };
     });
   }, []);
   const stepView = (step: number) => {
-    setNavigation(current => ({ ...current, index: Math.max(0, Math.min(current.pages.length - 1, current.index + step)) }));
+    setNavigation(current => ({ ...current, backward: step < 0, index: Math.max(0, Math.min(current.pages.length - 1, current.index + step)) }));
   };
 
   const [query, setQuery] = useState('');
@@ -715,7 +715,7 @@ export function App() {
           </div>
         )}
 
-        <div key={activeView} className="content-body">
+        <div key={activeView} className="content-body" data-backward={navigation.backward}>
           {activeView === 'home' && (
             <HomeView
               overview={overview}

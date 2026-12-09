@@ -164,30 +164,11 @@ export function DedupView({ refreshTrigger, onChanged }: DedupViewProps) {
         : [...exactGroups, ...similarGroups];
 
   return (
-    <div className="scroll-view" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div className="scroll-view tool-page">
       {burstMessage && <div role="status" className="scan-banner">{burstMessage}</div>}
       {/* 一键自动化去重控制面板 */}
-      <section
-        style={{
-          background: '#fff',
-          borderRadius: 14,
-          border: '1px solid #e2e8f0',
-          padding: '16px 20px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 14,
-          boxShadow: '0 1px 3px rgba(15,23,42,0.05)',
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 12,
-          }}
-        >
+      <section className="tool-header">
+        <div className="tool-heading-row">
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <h1 className="workspace-title">去重中心</h1>
@@ -228,7 +209,7 @@ export function DedupView({ refreshTrigger, onChanged }: DedupViewProps) {
               onClick={() => void handleAutoClean()}
             >
               <Zap size={14} />
-              {cleaning ? '正在去重...' : '⚡ 一键自动去重'}
+              {cleaning ? '正在去重...' : '一键自动去重'}
             </button>
           </div>
         </div>

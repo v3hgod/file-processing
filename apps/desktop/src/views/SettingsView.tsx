@@ -42,11 +42,11 @@ interface SettingsViewProps {
 }
 
 const ACCENT_PRESETS = [
-  { color: '#0066ff', label: 'Stitch 电光蓝' },
-  { color: '#0071e3', label: 'Apple 深空蓝' },
-  { color: '#059669', label: '翡翠生态绿' },
-  { color: '#7c3aed', label: 'Studio 典雅紫' },
-  { color: '#d97706', label: '琥珀暖金橙' },
+  { color: '#0066ff', label: '亮蓝' },
+  { color: '#0071e3', label: '深蓝' },
+  { color: '#059669', label: '翡翠绿' },
+  { color: '#7c3aed', label: '紫色' },
+  { color: '#d97706', label: '琥珀色' },
 ];
 
 const RENAME_TOKENS = [
@@ -144,7 +144,7 @@ export function SettingsView({
       if (updateCfg) {
         await api.saveUpdateConfig(updateCfg);
       }
-      setBanner('所有 DIY 个性化设置、整理规则、AI 与去重策略均已持久化保存并立即生效。');
+      setBanner('所有 DIY 个性化设置、整理规则、AI 与去重策略均已持久化保存设置。');
       await onRefreshLibrary();
     } catch (err) {
       setBanner(`保存设置失败：${err instanceof Error ? err.message : String(err)}`);
@@ -173,7 +173,7 @@ export function SettingsView({
       confirm_batch_threshold: 50,
       offline_privacy_lock: true,
     });
-    setBanner('已填入官方 Studio 默认参数，点击「保存并立即生效」即可持久化覆盖。');
+    setBanner('已填入官方 Studio 默认参数，点击「保存设置」即可持久化覆盖。');
   };
 
   const handleAddCustomPreset = () => {
@@ -203,58 +203,17 @@ export function SettingsView({
   );
 
   return (
-    <div className="scroll-view" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Stitch Settings Top Header */}
-      <div
-        style={{
-          background: 'var(--bg-surface)',
-          border: '1px solid var(--border-subtle)',
-          borderRadius: 'var(--radius-xl)',
-          padding: '18px 22px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 14,
-          boxShadow: 'var(--shadow-sm)',
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 12,
-          }}
-        >
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <h1 className="workspace-title">
-                系统设置
-              </h1>
-              <span
-                style={{
-                  fontSize: 11,
-                  fontWeight: 700,
-                  padding: '2px 9px',
-                  borderRadius: 999,
-                  background: 'var(--accent-soft)',
-                  color: 'var(--accent)',
-                  border: '1px solid var(--accent-border)',
-                  fontFamily: "'JetBrains Mono', monospace",
-                }}
-              >
-                v{appVersion}
-              </span>
-            </div>
-            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 4 }}>
-              管理外观、识别模型、整理规则和隐私偏好。
-            </div>
+    <div className="scroll-view tool-page settings-page">
+      <header className="tool-header">
+        <div className="tool-heading-row">
+          <div className="settings-title">
+            <h1 className="workspace-title">系统设置</h1>
+            <small>v{appVersion}</small>
           </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="tool-actions">
             <button type="button" className="btn" onClick={handleResetDefaults}>
               <RotateCcw size={14} />
-              重置为默认配置
+              恢复默认值
             </button>
             <button
               type="button"
@@ -263,40 +222,18 @@ export function SettingsView({
               onClick={() => void handleSaveAll()}
             >
               <Save size={14} />
-              {saving ? '保存中...' : '保存并立即生效'}
+              {saving ? '保存中...' : '保存设置'}
             </button>
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <div style={{ position: 'relative', flex: 1, minWidth: 220 }}>
-            <Search
-              size={14}
-              style={{
-                position: 'absolute',
-                left: 11,
-                top: '50%',
-                transform: 'translateY(-50%)',
-                color: 'var(--text-muted)',
-              }}
-            />
-            <input
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="快速定位设置项：强调色、密度、AI 模型、命名规则、时空聚类、去重、更新..."
-              style={{
-                width: '100%',
-                height: 34,
-                borderRadius: 9,
-                border: '1px solid var(--border-strong)',
-                padding: '0 12px 0 32px',
-                fontSize: 12.5,
-                background: 'var(--bg-canvas)',
-              }}
-            />
-          </div>
-
-          <div className="date-segmented-bar" style={{ flexWrap: 'wrap' }}>
+        <div className="settings-navigation">
+          <label className="settings-search">
+            <Search size={16} aria-hidden="true" />
+            <input type="search" aria-label="搜索设置" placeholder="搜索设置" value={searchTerm}
+              onChange={(event) => setSearchTerm(event.target.value)} />
+          </label>
+          <div className="date-segmented-bar" role="group" aria-label="设置分类">
             {(
               [
                 ['all', '全部配置'],
@@ -312,6 +249,7 @@ export function SettingsView({
                 key={k}
                 type="button"
                 className={`date-seg-btn ${section === k ? 'active' : ''}`}
+                aria-pressed={section === k}
                 onClick={() => setSection(k)}
               >
                 {lbl}
@@ -325,9 +263,7 @@ export function SettingsView({
             {banner}
           </div>
         )}
-      </div>
-
-      {/* Dual-Column Stitch DIY Cards */}
+      </header>
       <div className="settings-grid">
         {showSection('appearance', '界面外观 强调色 主题 密度 网格尺寸 打赏 角标') && (
           <section className="settings-card">
@@ -337,11 +273,10 @@ export function SettingsView({
                   <Palette size={17} />
                 </span>
                 <div>
-                  <strong>界面外观与排版密度 DIY</strong>
+                  <strong>界面外观</strong>
                   <div className="settings-card-sub">自定义品牌强调色、网格密度与图卡显示元素</div>
                 </div>
               </div>
-              <span className="pill-count">UI / Layout</span>
             </div>
 
             <div className="settings-group">
@@ -454,7 +389,7 @@ export function SettingsView({
                   <Cpu size={17} />
                 </span>
                 <div>
-                  <strong>AI 视觉大模型与分类 Prompt DIY</strong>
+                  <strong>视觉识别模型</strong>
                   <div className="settings-card-sub">接入通义、豆包、智谱、MiniMax、OpenAI 或本地 Ollama</div>
                 </div>
               </div>
@@ -588,11 +523,10 @@ export function SettingsView({
                   <Wand2 size={17} />
                 </span>
                 <div>
-                  <strong>整理策略与自定义命名模板 DIY</strong>
+                  <strong>整理与命名</strong>
                   <div className="settings-card-sub">默认落盘模式、输出目录及专属高频命名模板收藏</div>
                 </div>
               </div>
-              <span className="pill-count">Rule Engine</span>
             </div>
 
             <div>
@@ -751,11 +685,10 @@ export function SettingsView({
                   <SlidersHorizontal size={17} />
                 </span>
                 <div>
-                  <strong>时空聚类算法参数 DIY</strong>
+                  <strong>事件相册分组</strong>
                   <div className="settings-card-sub">精细控制事件图集切分灵敏度，避免生成上百个碎相册</div>
                 </div>
               </div>
-              <span className="pill-count">Clustering</span>
             </div>
 
             <label className="settings-switch-row">
@@ -858,11 +791,10 @@ export function SettingsView({
                   <Eraser size={17} />
                 </span>
                 <div>
-                  <strong>自动去重与相似冗余清理 DIY</strong>
+                  <strong>去重与清理</strong>
                   <div className="settings-card-sub">始终保留画质最佳原图，支持回收站与永久释放两种模式</div>
                 </div>
               </div>
-              <span className="pill-count">Dedup Guard</span>
             </div>
 
             <label className="settings-switch-row">
@@ -929,7 +861,7 @@ export function SettingsView({
                   <ShieldCheck size={17} />
                 </span>
                 <div>
-                  <strong>锁定保护总览与更新源通道 DIY</strong>
+                  <strong>隐私与更新</strong>
                   <div className="settings-card-sub">100% 本地索引隐私守护 · 查看锁定资产及切换版本检查源</div>
                 </div>
               </div>
@@ -998,6 +930,10 @@ export function SettingsView({
             </div>
           </section>
         )}
+      </div>
+      <div className="settings-no-results" role="status">
+        <strong>没有匹配的设置项</strong>
+        <button type="button" className="btn" onClick={() => { setSearchTerm(''); setSection('all'); }}>显示全部设置</button>
       </div>
     </div>
   );
