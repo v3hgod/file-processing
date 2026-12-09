@@ -875,6 +875,12 @@ export function App() {
               selectedAlbumId={selectedAlbumId}
               albumAssets={albumAssets}
               onSelectAlbum={setSelectedAlbumId}
+              onOpenScreenshots={() => {
+                setQuery('');
+                setLibraryScope('all');
+                setLibraryFilter({ ...EMPTY_GALLERY_FILTER, mediaKind: 'screenshot' });
+                setActiveView('library');
+              }}
               onCreateAlbum={async (title, themeCategory) => {
                 await api.createAlbum(title, [], themeCategory);
                 await refreshCore();
@@ -933,6 +939,8 @@ export function App() {
               tags={tagCatalog}
               query={query}
               onSelectTagForFilter={(tagName) => {
+                setQuery('');
+                setLibraryScope('all');
                 setLibraryFilter({ ...EMPTY_GALLERY_FILTER, tags: [tagName] });
                 setActiveView('library');
               }}

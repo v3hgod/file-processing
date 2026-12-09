@@ -60,7 +60,7 @@ def list_tag_catalog(request: Request) -> dict[str, Any]:
         for r in conn.execute(
             """
             SELECT atag.tag_value, COUNT(DISTINCT atag.asset_id) AS cnt
-            FROM asset_tags atag
+            FROM effective_asset_tags atag
             JOIN assets a ON a.id = atag.asset_id
             WHERE a.is_missing = 0
             GROUP BY atag.tag_value
@@ -174,6 +174,8 @@ def update_tag_definition(
         new_emoji = payload.emoji.strip() if payload.emoji is not None else row["emoji"]
         new_color = payload.color.strip() if payload.color else row["color"]
 
+        if old_name == "截图" and old_name != new_name:
+            raise HTTPException(status_code=400, detail="截图自动相册使用此标签名称")
         if new_name != old_name:
             dup = conn.execute(
                 "SELECT id FROM tag_definitions WHERE name = ? AND id != ?",
@@ -241,6 +243,8 @@ def delete_tag_definition(tag_id: str, request: Request) -> dict[str, Any]:
         if row is None:
             raise HTTPException(status_code=404, detail="标签定义不存在")
         name = row["name"]
+        if name == "截图":
+            raise HTTPException(status_code=400, detail="截图自动相册使用此标签")
         affected = conn.execute(
             """
             SELECT atag.id AS tag_row_id, atag.asset_id,
@@ -270,7 +274,7 @@ def get_asset_tags(asset_id: str, request: Request) -> dict[str, Any]:
         rows = conn.execute(
             """
             SELECT id, dimension, tag_value, confidence, source
-            FROM asset_tags
+            FROM effective_asset_tags
             WHERE asset_id = ?
             ORDER BY CASE source WHEN 'manual' THEN 0 ELSE 1 END, tag_value ASC
             """,
@@ -304,6 +308,8 @@ def batch_update_asset_tags(payload: BatchAssetTagsRequest, request: Request) ->
                 skipped_locked += 1
                 continue
             changed = False
+            if "截图" in add_clean and not is_locked:
+                conn.execute("DELETE FROM dismissed_screenshot_tags WHERE asset_id = ?", (aid,))
             for tag_name in add_clean:
                 cur = conn.execute(
                     """
@@ -318,6 +324,12 @@ def batch_update_asset_tags(payload: BatchAssetTagsRequest, request: Request) ->
                 if remove_clean:
                     skipped_locked += 1
             else:
+                if "截图" in remove_clean:
+                    dismissed = conn.execute(
+                        "INSERT OR IGNORE INTO dismissed_screenshot_tags SELECT asset_id "
+                        "FROM detected_screenshots WHERE asset_id = ?", (aid,)
+                    )
+                    changed = dismissed.rowcount > 0 or changed
                 for tag_name in remove_clean:
                     cur = conn.execute(
                         "DELETE FROM asset_tags WHERE asset_id = ? AND tag_value = ?",

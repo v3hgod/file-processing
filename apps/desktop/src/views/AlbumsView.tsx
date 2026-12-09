@@ -41,6 +41,7 @@ interface AlbumsViewProps {
   selectedAlbumId: string | null;
   albumAssets: AssetItem[];
   onSelectAlbum: (albumId: string | null) => void;
+  onOpenScreenshots: () => void;
   onCreateAlbum: (title: string, themeCategory: string) => Promise<void>;
   onReclusterAlbums: () => Promise<void>;
   reclusterSummary?: { albums_created: number; assets_grouped: number } | null;
@@ -72,6 +73,7 @@ export function AlbumsView({
   selectedAlbumId,
   albumAssets,
   onSelectAlbum,
+  onOpenScreenshots,
   onCreateAlbum,
   onReclusterAlbums,
   reclusterSummary,
@@ -728,7 +730,11 @@ export function AlbumsView({
   });
 
   const filteredAlbums = prioritizeNames(matches, cleanQuery, album => album.title);
-  const smartCollections = facets?.smart_collections ?? [];
+  const collections = facets?.smart_collections ?? [];
+  const screenshotAlbum = collections.find(col => col.id === 'sc_capture_album');
+  const showScreenshots = screenshotAlbum && albumTypeFilter === 'all' && themeFilter === 'all'
+    && albumYearFilter === 'all' && screenshotAlbum.title.includes(cleanQuery);
+  const smartCollections = collections.filter(col => col.id !== 'sc_capture_album');
   const albumYears = facets?.years ?? [];
 
   return (
@@ -737,7 +743,7 @@ export function AlbumsView({
         <header className="album-page-heading">
           <div>
             <h1>我的相册</h1>
-            <p>{filteredAlbums.length.toLocaleString('zh-CN')} 个相册</p>
+            <p>{(filteredAlbums.length + (showScreenshots ? 1 : 0)).toLocaleString('zh-CN')} 个相册</p>
           </div>
 
           <div className="album-page-actions">
@@ -964,7 +970,7 @@ export function AlbumsView({
           </div>
         )}
 
-        {filteredAlbums.length === 0 ? (
+        {!showScreenshots && filteredAlbums.length === 0 ? (
           <div className="empty-state" style={{ background: '#fff', borderRadius: 14, border: '1px solid #e2e8f0' }}>
             <Images size={36} color="#94a3b8" />
             <div style={{ fontWeight: 600 }}>暂无符合条件的图集</div>
@@ -974,6 +980,16 @@ export function AlbumsView({
           </div>
         ) : (
           <div className="cards-grid">
+            {showScreenshots && <article className="album-card">
+              <button type="button" className="album-card-open" onClick={onOpenScreenshots}>
+                <span className="album-cover-frame">
+                  {screenshotAlbum.cover_asset_ids[0]
+                    ? <img className="album-cover" src={buildThumbUrl(screenshotAlbum.cover_asset_ids[0])} alt="" loading="lazy" />
+                    : <Images size={32} aria-hidden="true" />}
+                </span>
+                <span className="album-body"><strong>截图</strong><small>{screenshotAlbum.asset_count} 张照片 · 自动收集</small></span>
+              </button>
+            </article>}
             {filteredAlbums.map((album) => (
               <article key={album.id} className="album-card">
                 <button type="button" className="album-card-open" data-collection={'album-' + album.id}

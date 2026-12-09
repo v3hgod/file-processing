@@ -270,6 +270,7 @@ export function TagsView({
                         />
                         <input
                           autoFocus
+                          readOnly={tag.name === '截图'}
                           value={editName}
                           onChange={(e) => setEditName(e.target.value)}
                           style={{ width: 96, height: 24, borderRadius: 6, border: '1px solid #cbd5e1', padding: '0 6px', fontSize: 12 }}
@@ -337,7 +338,7 @@ export function TagsView({
                           <Edit3 size={12} />
                         </button>
 
-                        {!tag.is_system && !tag.id.startsWith('auto_') && (
+                        {tag.name !== '截图' && !tag.is_system && !tag.id.startsWith('auto_') && (
                           <button
                             type="button"
                             onClick={async () => {

@@ -192,6 +192,25 @@ try {
     assert.ok(await card.first().evaluate(el => el === document.activeElement));
     await page.unroute(media);
   }
+  await copyFile(path.join(source, 'sample.png'), path.join(source, 'Screenshot_01.png'));
+  assert.equal((await fetch(next.baseUrl + '/api/sources/scan', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + next.token },
+  })).status, 202);
+  await content.getByAltText('Screenshot_01.png').waitFor();
+  await sidebar.locator('[data-page="albums"]').click();
+  await content.getByRole('button', { name: /截图.*1 张照片.*自动收集/ }).click();
+  await content.getByRole('heading', { name: '截图', exact: true }).waitFor();
+  await content.getByAltText('Screenshot_01.png').waitFor();
+  assert.equal(await card.count(), 1);
+  await sidebar.locator('[data-page="tags"]').click();
+  await search.fill('截图');
+  await content.getByText('截图', { exact: true }).click();
+  await content.getByAltText('Screenshot_01.png').waitFor();
+  assert.equal(await card.count(), 1);
+  console.log('Passed automatic screenshot album and tag navigation.');
+  await sidebar.locator('[data-page="albums"]').click();
+  await content.getByRole('button', { name: /截图.*自动收集/ }).click();
+  await content.locator('.library-media-categories').getByRole('button', { name: '全部', exact: true }).click();
   // Optional camera fixture with a matching Apple identifier in Still.HEIC and Motion.MOV.
   if (process.argv[3]) {
     for (const name of ['Still.HEIC', 'Motion.MOV', 'regular.mp4']) {

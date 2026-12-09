@@ -83,7 +83,7 @@ def sync_asset_fts(conn: sqlite3.Connection, asset_id: str) -> None:
     ).fetchone()
 
     tags = conn.execute(
-        "SELECT tag_value FROM asset_tags WHERE asset_id = ?",
+        "SELECT tag_value FROM effective_asset_tags WHERE asset_id = ?",
         (asset_id,),
     ).fetchall()
 

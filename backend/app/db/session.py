@@ -86,6 +86,11 @@ def init_database(db_path: Path) -> None:
         _seed_tag_and_theme_catalog(conn)
         _migrate_prefecture_cities(conn)
         _cleanup_false_clip_tags_v032(conn)
+        if not conn.execute("SELECT 1 FROM app_settings WHERE key='indexed_screenshot_tags_v1'").fetchone():
+            from app.db.fts_sync import sync_asset_fts
+            for row in conn.execute("SELECT asset_id FROM screenshot_photos"):
+                sync_asset_fts(conn, row["asset_id"])
+            conn.execute("INSERT INTO app_settings(key,value_json) VALUES ('indexed_screenshot_tags_v1','true')")
         conn.commit()
     finally:
         conn.close()
@@ -289,6 +294,7 @@ def _seed_tag_and_theme_catalog(conn: sqlite3.Connection) -> None:
         ("tag_arch", "人文建筑", "影像属性与凭证", "🏛️", "#64748b", 52),
         ("tag_idphoto", "证件照", "影像属性与凭证", "🪪", "#0071e3", 53),
         ("tag_receipt", "票据凭证", "影像属性与凭证", "🧾", "#64748b", 54),
+        ("tag_screen_capture", "截图", "影像属性与凭证", "▣", "#475569", 1),
         ("tag_screenshot", "聊天截图", "影像属性与凭证", "📱", "#64748b", 55),
     ]
     for tid, name, cat, emoji, color, order in tag_seeds:

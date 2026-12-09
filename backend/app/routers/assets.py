@@ -144,7 +144,7 @@ def query_assets_shared(
 
     if media_kind and media_kind != "all":
         if media_kind == "screenshot":
-            where.append("(COALESCE(pd.is_screenshot, 0) = 1 OR a.junk_reason = 'screenshot')")
+            where.append("a.id IN (SELECT asset_id FROM screenshot_photos)")
         elif media_kind == "portrait":
             where.append("COALESCE(pd.face_count, 0) > 0")
         elif media_kind == "selfie":
@@ -208,7 +208,7 @@ def query_assets_shared(
     if tags:
         ph = ",".join("?" for _ in tags)
         where.append(
-            f"EXISTS (SELECT 1 FROM asset_tags tgf WHERE tgf.asset_id = a.id AND tgf.tag_value IN ({ph}))"
+            f"EXISTS (SELECT 1 FROM effective_asset_tags tgf WHERE tgf.asset_id = a.id AND tgf.tag_value IN ({ph}))"
         )
         params.extend(tags)
 
@@ -343,7 +343,7 @@ def query_assets_shared(
         id_list = [r["id"] for r in rows]
         ph = ",".join("?" for _ in id_list)
         for tr in conn.execute(
-            f"SELECT asset_id, tag_value FROM asset_tags WHERE asset_id IN ({ph}) ORDER BY CASE source WHEN 'manual' THEN 0 ELSE 1 END, tag_value ASC",
+            f"SELECT asset_id, tag_value FROM effective_asset_tags WHERE asset_id IN ({ph}) ORDER BY CASE source WHEN 'manual' THEN 0 ELSE 1 END, tag_value ASC",
             id_list,
         ).fetchall():
             lst = tags_map.setdefault(tr["asset_id"], [])

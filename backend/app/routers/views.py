@@ -167,7 +167,7 @@ def get_gallery_facets(request: Request) -> dict:
                 COUNT(live_video.id) AS live_cnt,
                 SUM(CASE WHEN COALESCE(pd.face_count, 0) > 0 THEN 1 ELSE 0 END) AS portrait_cnt,
                 SUM(CASE WHEN a.primary_node_id = 'sub_portrait_selfie' THEN 1 ELSE 0 END) AS selfie_cnt,
-                SUM(CASE WHEN COALESCE(pd.is_screenshot, 0) = 1 OR a.junk_reason = 'screenshot' THEN 1 ELSE 0 END) AS screenshot_cnt,
+                (SELECT COUNT(*) FROM screenshot_photos) AS screenshot_cnt,
                 SUM(CASE WHEN a.media_type = 'photo' AND a.width > 0 AND a.height > 0 AND (CAST(a.height AS REAL) / a.width >= 2.1 OR CAST(a.width AS REAL) / a.height >= 2.4) THEN 1 ELSE 0 END) AS long_cnt,
                 SUM(CASE WHEN LOWER(a.extension) IN ('.gif', '.webp') THEN 1 ELSE 0 END) AS animated_cnt
             FROM assets a
@@ -332,18 +332,27 @@ def get_gallery_facets(request: Request) -> dict:
                 "filter": {"media_kind": "screenshot"},
                 "sql": "SELECT a.id FROM assets a LEFT JOIN photo_details pd ON pd.asset_id = a.id WHERE a.is_missing = 0 AND (COALESCE(pd.is_screenshot, 0) = 1 OR a.junk_reason = 'screenshot' OR a.primary_node_id = 'sub_life_receipts') ORDER BY COALESCE(a.captured_at, a.file_mtime) DESC",
             },
+            {
+                "id": "sc_capture_album",
+                "title": "截图",
+                "subtitle": "自动收集屏幕截图和标为截图的照片",
+                "accent": "#475569",
+                "filter": {"media_kind": "screenshot"},
+                "sql": "SELECT a.id FROM assets a JOIN screenshot_photos s ON s.asset_id = a.id ORDER BY COALESCE(a.captured_at, a.file_mtime) DESC, a.id LIMIT 4",
+            },
         ]
         smart_collections = []
         for sdef in smart_defs:
             matched = [r["id"] for r in conn.execute(sdef["sql"]).fetchall()]
-            if matched:
+            screenshots = sdef["id"] == "sc_capture_album"
+            if matched or screenshots:
                 smart_collections.append(
                     {
                         "id": sdef["id"],
                         "title": sdef["title"],
                         "subtitle": sdef["subtitle"],
                         "accent": sdef["accent"],
-                        "asset_count": len(matched),
+                        "asset_count": int(mt_row["screenshot_cnt"] or 0) if screenshots else len(matched),
                         "cover_asset_ids": matched[:4],
                         "filter": sdef["filter"],
                     }

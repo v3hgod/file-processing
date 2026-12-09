@@ -360,3 +360,41 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value_json TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
+
+-- A read-only classification also covers locked photos without editing their tags.
+CREATE VIEW IF NOT EXISTS detected_screenshots AS
+SELECT a.id AS asset_id
+FROM assets a LEFT JOIN photo_details pd ON pd.asset_id = a.id
+WHERE a.media_type = 'photo' AND (
+    pd.is_screenshot = 1 OR a.junk_reason = 'screenshot'
+    OR EXISTS (SELECT 1 FROM asset_tags t WHERE t.asset_id = a.id AND t.tag_value IN ('聊天截图', '屏幕截图', '截屏'))
+    OR lower(a.file_name) GLOB 'screenshot*'
+    OR lower(a.file_name) GLOB 'screen_shot*'
+    OR lower(a.file_name) GLOB 'snipaste*'
+    OR a.file_name GLOB '截屏*' OR (a.file_name GLOB '截图*' AND a.file_name NOT GLOB '截图与票据*')
+    OR a.file_name GLOB '微信截图*' OR lower(a.file_name) GLOB 'qq截图*'
+    OR lower(a.file_name) GLOB 'screen shot *'
+    OR lower(a.file_name) GLOB 'screen capture *'
+    OR lower(a.file_name) GLOB '屏幕截图*'
+    OR lower(a.file_name) GLOB '屏幕快照*'
+    OR lower(a.file_name) GLOB '屏幕截屏*'
+    OR lower(replace(a.current_path, char(92), '/')) LIKE '%/screenshots/%'
+    OR replace(a.current_path, char(92), '/') LIKE '%/屏幕截图/%'
+    OR replace(a.current_path, char(92), '/') LIKE '%/截图/%'
+);
+
+CREATE TABLE IF NOT EXISTS dismissed_screenshot_tags (
+    asset_id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE
+);
+
+CREATE VIEW IF NOT EXISTS effective_asset_tags AS
+SELECT id, asset_id, dimension, tag_value, confidence, source FROM asset_tags
+UNION ALL
+SELECT 'screenshot:' || d.asset_id, d.asset_id, 'system', '截图', 1.0, 'rule'
+FROM detected_screenshots d
+WHERE NOT EXISTS (SELECT 1 FROM asset_tags t WHERE t.asset_id = d.asset_id AND t.tag_value = '截图')
+  AND NOT EXISTS (SELECT 1 FROM dismissed_screenshot_tags x WHERE x.asset_id = d.asset_id);
+
+CREATE VIEW IF NOT EXISTS screenshot_photos AS
+SELECT DISTINCT t.asset_id FROM effective_asset_tags t JOIN assets a ON a.id = t.asset_id
+WHERE t.tag_value = '截图' AND a.media_type = 'photo' AND a.is_missing = 0;

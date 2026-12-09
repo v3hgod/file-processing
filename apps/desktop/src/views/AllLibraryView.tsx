@@ -436,7 +436,7 @@ export function AllLibraryView({
             <div className="library-toolbar-caption">
               <h1>{periodLabel ? formatLibraryDate(periodLabel) : query.trim() ? (matchedPerson ? `人物 · ${query.trim()}` : '搜索结果')
                 : granularity === 'year' ? '按年浏览' : granularity === 'month' ? '按月浏览'
-                  : granularity === 'day' ? '按日浏览' : mediaCategory?.heading ?? '筛选结果'}</h1>
+                  : granularity === 'day' ? '按日浏览' : filter.mediaKind === 'screenshot' ? '截图' : mediaCategory?.heading ?? '筛选结果'}</h1>
               <small>{total.toLocaleString('zh-CN')} {isSummary ? '个时段' : countUnit}</small>
             </div>
           </div>

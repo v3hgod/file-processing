@@ -186,3 +186,50 @@ def test_vlm_requires_authorization_for_remote_photo_transfer(tmp_path: Path, mo
     assert vlm_optional.refine_with_vlm(image_path=photo, vlm_config={**remote, "allow_cloud": True},
                                         candidate_categories=[])["tags"] == ["小猫"]
     assert sent == [local["base_url"], remote["base_url"]]
+
+def test_screenshot_album_and_tags_follow_existing_new_and_corrected_photos(tmp_path):
+    from app.db.session import init_database
+
+    settings = Settings(data_dir=tmp_path / "data")
+    with TestClient(create_app(custom_settings=settings)) as client:
+        def album():
+            facets = client.get("/api/gallery/facets").json()
+            return next(c for c in facets["smart_collections"] if c["id"] == "sc_capture_album")
+
+        def matches(**filters):
+            response = client.get("/api/timeline", params={"granularity": "all", "triage_status": "all", **filters})
+            return {item["id"] for group in response.json()["groups"] for item in group["items"]}
+
+        assert album()["asset_count"] == 0
+        with get_db_connection(settings.db_path) as conn, conn:
+            conn.execute("INSERT INTO media_sources(id,path,label) VALUES ('src',?,'测试')", (str(tmp_path),))
+            for key in ("locked", "屏幕截图 1", "receipt", "manual", "missing", "video"):
+                add_photo(conn, tmp_path, key, "src", "2025-01-02", None, None, None, "", None)
+            conn.execute("UPDATE photo_details SET is_screenshot=1 WHERE asset_id IN ('missing','locked','video')")
+            conn.execute("UPDATE assets SET is_locked=1 WHERE id='locked'")
+            conn.execute("UPDATE assets SET is_missing=1 WHERE id='missing'")
+            conn.execute("UPDATE assets SET media_type='video' WHERE id='video'")
+            conn.execute("UPDATE assets SET primary_node_id='sub_life_receipts' WHERE id='receipt'")
+            conn.execute("DELETE FROM app_settings WHERE key='indexed_screenshot_tags_v1'")
+        init_database(settings.db_path)
+        for _ in range(2):
+            assert matches(media_kind="screenshot") == matches(tags="截图") == {"locked", "屏幕截图 1"}
+            assert album()["asset_count"] == 2
+            init_database(settings.db_path)
+        assert matches(q="截图", search_mode="text") >= {"locked", "屏幕截图 1"}
+        with get_db_connection(settings.db_path) as conn, conn:
+            conn.execute("INSERT INTO asset_tags(id,asset_id,dimension,tag_value,source) VALUES ('chat','manual','life','聊天截图','clip')")
+            conn.execute("INSERT INTO asset_tags(id,asset_id,dimension,tag_value,source) VALUES ('bill','receipt','life','截图与票据','clip')")
+        assert matches(media_kind="screenshot") == {"locked", "屏幕截图 1", "manual"}
+
+        def tag(aid, add):
+            return client.post("/api/assets/batch-tags", json={
+                "asset_ids": [aid], "add_tags" if add else "remove_tags": ["截图"]
+            }).json()
+        assert tag("locked", False)["skipped_locked"] == 1
+        assert tag("manual", True)["updated_assets"] == 1
+        assert tag("屏幕截图 1", False)["updated_assets"] == 1
+        assert matches(media_kind="screenshot") == matches(tags="截图") == {"locked", "manual"}
+        assert tag("屏幕截图 1", True)["updated_assets"] == 1
+        assert album()["asset_count"] == 3
+        assert next(t for t in client.get("/api/tags/catalog").json()["items"] if t["name"] == "截图")["asset_count"] == 3
