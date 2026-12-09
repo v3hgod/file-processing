@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict';
+import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { _electron as electron } from 'playwright-core';
+
+// Run after npm run build. An optional exe argument selects a packaged build.
+const desktop = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
+const packaged = process.argv[2];
+const profile = await mkdtemp(path.join(tmpdir(), 'organizer-desktop-test-'));
+const source = path.join(profile, 'source');
+let app;
+try {
+  await mkdir(source);
+  await copyFile(path.join(desktop, 'build/icon.png'), path.join(source, 'sample.png'));
+  app = await electron.launch({
+    executablePath: packaged || path.join(desktop, 'node_modules/electron/dist/electron.exe'),
+    args: ['--disable-backgrounding-occluded-windows', `--user-data-dir=${path.join(profile, 'chromium')}`, ...(packaged ? [] : [desktop])],
+    env: { ...process.env, ORGANIZER_DATA_DIR: path.join(profile, 'data'), HF_HUB_OFFLINE: '1' },
+    timeout: 90000,
+  });
+  const page = await app.firstWindow();
+  await page.bringToFront();
+  page.setDefaultTimeout(20000);
+  const exceptions = [];
+  page.on('pageerror', error => exceptions.push(error.name + ': ' + error.message));
+  const connection = () => page.evaluate(() => window.organizerBridge.getConnectionInfo());
+  const { baseUrl, token } = await connection();
+  const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+  const sidebar = page.locator('#main-sidebar');
+  const content = page.locator('.content-body');
+  const card = content.locator('.photo-card');
+  await content.getByText('添加你的照片和视频目录').waitFor();
+  const stream = await fetch(baseUrl + '/api/events/stream', { headers, signal: AbortSignal.timeout(8000) });
+  assert.ok(stream.ok && stream.headers.get('content-type').includes('text/event-stream'));
+  const reader = stream.body.getReader();
+  try {
+    assert.match(new TextDecoder().decode((await reader.read()).value), /system.connected/);
+  } finally {
+    await reader.cancel();
+  }
+  assert.ok((await fetch(baseUrl + '/api/sources', {
+    method: 'POST', headers, body: JSON.stringify({ paths: [source] }),
+  })).ok);
+  assert.equal((await fetch(baseUrl + '/api/sources/scan', { method: 'POST', headers })).status, 202);
+  await card.waitFor();
+  const search = page.locator('.search-input');
+  await search.fill('unmatched');
+  await content.locator('.library-empty').waitFor();
+  await search.fill('');
+  await card.waitFor();
+  const paths = await page.evaluate(() => performance.getEntriesByType('resource').map(e => new URL(e.name).pathname));
+  assert.ok(!paths.some(p => p.endsWith('/api/search') || p.includes('/MindMapView-')));
+  for (const [label, marker] of [
+    ['相册', '我的相册'], ['人物', '暂无已聚类人物'], ['地点足迹', '照片地图'],
+    ['分类脑图', '.mindmap-stage'], ['标签', '照片标签体系'], ['去重中心', '一键自动化去重'],
+    ['整理工作台', '整理工作台'], ['概览', '智能梳理'], ['设置', '系统设置中心'], ['图库', '.library-scroll'],
+  ]) {
+    await sidebar.locator('.nav-btn').filter({ has: page.getByText(label, { exact: true }) }).click();
+    await (marker.startsWith('.') ? content.locator(marker) : content.getByText(marker).first()).waitFor();
+  }
+  for (const command of ['按规则命名', '按范围整理', '模型配置', '检查更新']) {
+    await page.getByRole('button', { name: '更多功能' }).click();
+    await page.locator('.command-menu button').filter({ hasText: command }).click();
+    await page.locator('.modal-dialog').waitFor();
+    await page.locator('.modal-backdrop').click({ position: { x: 2, y: 2 } });
+    await page.locator('.modal-dialog').waitFor({ state: 'hidden' });
+  }
+
+  // Restart only this test's authenticated sidecar. A new token must be used
+  // by both normal requests and the event subscription after it comes back.
+  assert.ok((await fetch(baseUrl + '/internal/shutdown', { method: 'POST', headers })).ok);
+  await page.waitForFunction(async previous =>
+    (await window.organizerBridge.getConnectionInfo()).token !== previous,
+    token, { timeout: 60000 });
+  await page.locator('.sidecar-banner').waitFor({ state: 'hidden', timeout: 60000 });
+  await search.fill('unmatched');
+  await content.locator('.library-empty').waitFor();
+  await search.fill('');
+  await card.waitFor();
+  const next = await connection();
+  await copyFile(path.join(source, 'sample.png'), path.join(source, 'second.png'));
+  assert.equal((await fetch(next.baseUrl + '/api/sources/scan', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + next.token },
+  })).status, 202);
+  await card.nth(1).waitFor();
+  for (const [failThumb, failPreview] of [[false, true], [true, false], [true, true]]) {
+    const media = /\/api\/media\/[^/]+\/(thumb|preview)(\?|$)/;
+    await page.route(media, route => {
+      const isThumb = new URL(route.request().url()).pathname.endsWith('/thumb');
+      return (isThumb ? failThumb : failPreview) ? route.fulfill({ status: 404 }) : route.continue();
+    });
+    // Reload to evict the renderer's in-memory decoded image from the previous case.
+    await page.reload();
+    await card.first().focus();
+    await page.keyboard.press('Space');
+    const preview = page.locator('.quicklook-card');
+    if (failPreview) {
+      await preview.getByText(failThumb ? '暂无法加载该图片预览' : '正在显示缩略图').waitFor();
+    } else {
+      await preview.locator('img[src*="/preview"][data-ready="true"]').waitFor();
+    }
+    await page.keyboard.press('Escape');
+    await preview.waitFor({ state: 'hidden' });
+    await page.unroute(media);
+  }
+  // Optional camera fixture with a matching Apple identifier in Still.HEIC and Motion.MOV.
+  if (process.argv[3]) {
+    for (const name of ['Still.HEIC', 'Motion.MOV', 'regular.mp4']) {
+      await copyFile(path.join(process.argv[3], name), path.join(source, name));
+    }
+    assert.equal((await fetch(next.baseUrl + '/api/sources/scan', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + next.token },
+    })).status, 202);
+    const selectKind = name => page.locator('.library-media-categories').getByRole('button', { name, exact: true }).click();
+    await selectKind('实况');
+    const preview = page.locator('.quicklook-card');
+    await card.filter({ has: page.getByAltText('Still.HEIC') }).focus();
+    await page.keyboard.press('Space');
+    await preview.locator('img[src*="/preview"][data-ready="true"]').waitFor();
+    assert.equal(await preview.locator('video').count(), 0);
+    await preview.getByRole('button', { name: '播放实况视频' }).click();
+    await page.waitForFunction(() => document.querySelector('.quicklook-card video')?.currentTime > 0);
+    await preview.locator('video').evaluate(video => video.pause());
+    await preview.getByRole('button', { name: '返回实况原图' }).click();
+    await preview.locator('video').waitFor({ state: 'detached' });
+    await page.keyboard.press('Escape');
+    await preview.waitFor({ state: 'hidden' });
+    await selectKind('视频');
+    await card.filter({ has: page.getByAltText('regular.mp4') }).focus();
+    await page.keyboard.press('Space');
+    await page.waitForFunction(() => document.querySelector('.quicklook-card video')?.readyState >= 2);
+    console.log('Passed HEIC preview, Live Photo motion playback and standalone video decoding.');
+  }
+  assert.deepEqual(exceptions, []);
+  console.log('Passed desktop navigation, dialogs, gallery search, preview fallbacks, SSE refresh and sidecar recovery.');
+} finally {
+  await app?.close();
+  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+}

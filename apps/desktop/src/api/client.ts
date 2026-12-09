@@ -94,13 +94,14 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${baseUrl}${path}`, { ...init, headers });
   if (!res.ok) {
     const body = await res.text();
+    let message = body || `请求失败 (${res.status})`;
     try {
       const parsed = JSON.parse(body);
-      if (parsed?.detail) throw new Error(String(parsed.detail));
+      if (typeof parsed?.detail === 'string') message = parsed.detail;
     } catch {
       // plain text fallback
     }
-    throw new Error(body || `请求失败 (${res.status})`);
+    throw new Error(message);
   }
   return (await res.json()) as T;
 }

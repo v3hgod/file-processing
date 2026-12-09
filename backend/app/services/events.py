@@ -43,14 +43,14 @@ class EventBus:
             self._dispatch(payload)
 
     def _dispatch(self, payload: ServerEvent) -> None:
-        stale: list[asyncio.Queue[ServerEvent]] = []
         for queue in self._subscribers:
-            try:
-                queue.put_nowait(payload)
-            except asyncio.QueueFull:
-                stale.append(queue)
-        for queue in stale:
-            self._subscribers.discard(queue)
+            if queue.full():
+                # A slow renderer can catch up from the database. Keep its
+                # subscription alive so it also receives subsequent events.
+                while not queue.empty():
+                    queue.get_nowait()
+                queue.put_nowait(ServerEvent(event="system.resync", data={}))
+            queue.put_nowait(payload)
 
     async def stream(self) -> AsyncIterator[str]:
         queue = self.subscribe()

@@ -216,6 +216,12 @@ def query_assets_shared(
         like_val = f"%{q.strip()}%"
         text_conditions = ["a.file_name LIKE ?", "a.current_path LIKE ?"]
         params.extend([like_val, like_val])
+        # OCR often joins invoice numbers to adjacent words. FTS token
+        # boundaries then hide even an exact sequence of digits.
+        digits = q.strip()
+        if len(digits) >= 3 and digits.isascii() and digits.isdecimal():
+            text_conditions.append("instr(pd.ocr_text, ?) > 0")
+            params.append(digits)
         if fts_query:
             text_conditions.append("a.id IN (SELECT asset_id FROM assets_fts WHERE assets_fts MATCH ?)")
             params.append(fts_query)

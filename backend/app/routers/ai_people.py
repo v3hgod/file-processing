@@ -351,10 +351,18 @@ def rename_person(person_id: str, payload: RenamePersonRequest, request: Request
 def merge_people(payload: MergePeopleRequest, request: Request) -> dict[str, Any]:
     settings = request.app.state.settings
     with get_db_connection(settings.db_path) as conn:
-        target = conn.execute("SELECT id FROM people WHERE id = ?", (payload.target_id,)).fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        target = conn.execute("SELECT id FROM people WHERE id = ? AND merged_into_id IS NULL", (payload.target_id,)).fetchone()
         if target is None:
             raise HTTPException(status_code=404, detail="目标人物不存在")
-        merged_sources = [sid for sid in payload.source_ids if sid != payload.target_id]
+        requested = set(payload.source_ids) - {payload.target_id}
+        if not requested:
+            return {"target_id": payload.target_id, "merged": 0}
+        placeholders = ",".join("?" for _ in requested)
+        merged_sources = [row["id"] for row in conn.execute(
+            f"SELECT id FROM people WHERE id IN ({placeholders}) AND merged_into_id IS NULL",
+            tuple(requested),
+        )]
         if not merged_sources:
             return {"target_id": payload.target_id, "merged": 0}
         ph = ",".join("?" for _ in merged_sources)

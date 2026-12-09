@@ -1187,7 +1187,7 @@ def test_v034_move_between_people_albums_and_set_covers(tmp_path: Path) -> None:
         dst_crop = settings.faces_dir / "f_dst_a2.webp"
         Image.new("RGB", (96, 96), color=(200, 150, 120)).save(dst_crop, format="WEBP")
         with sqlite3.connect(settings.db_path) as db_conn:
-            db_conn.execute("INSERT INTO people (id, name, display_label, cover_face_id, is_hidden) VALUES ('p_src', '甲同学', '未命名人物 #1', 'f_src_a1', 0)")
+            db_conn.execute("INSERT INTO people (id, name, display_label, cover_face_id, is_hidden) VALUES ('p_src', NULL, '未命名人物 #1', 'f_src_a1', 0)")
             db_conn.execute("INSERT INTO people (id, name, display_label, cover_face_id, is_hidden) VALUES ('p_dst', '乙同学', '未命名人物 #2', NULL, 0)")
             db_conn.execute(
                 "INSERT INTO asset_faces (id, asset_id, person_id, bbox_x, bbox_y, bbox_w, bbox_h, det_score, face_area_ratio, embedding_blob, thumb_crop_path) VALUES ('f_src_a1', ?, 'p_src', 0.2, 0.2, 0.3, 0.3, 0.95, 0.09, X'0000803F', '')",
@@ -1200,6 +1200,11 @@ def test_v034_move_between_people_albums_and_set_covers(tmp_path: Path) -> None:
             db_conn.commit()
 
         # 1. Move a1 from p_src -> p_dst, and also assign unlinked a3 -> p_dst
+        suggestions = client.get("/api/people/merge-suggestions", headers=headers).json()["items"]
+        assert suggestions
+        dismissal = {"person_a": "p_dst", "person_b": "p_src"}
+        assert client.post("/api/people/dismiss-merge", json=dismissal, headers=headers).is_success
+        assert client.get("/api/people/merge-suggestions", headers=headers).json()["items"] == []
         mv = client.post(
             "/api/people/move-assets",
             json={"asset_ids": [a1["id"], a3["id"]], "target_person_id": "p_dst", "source_person_id": "p_src"},
@@ -1255,6 +1260,12 @@ def test_v034_move_between_people_albums_and_set_covers(tmp_path: Path) -> None:
         assert upd_cov.status_code == 200 and upd_cov.json()["cover_asset_id"] == a2["id"]
         albs = {it["id"]: it for it in client.get("/api/albums", headers=headers).json()["items"]}
         assert albs[alb["id"]]["cover_asset_id"] == a2["id"]
+
+        merge = {"source_ids": ["p_src", "p_src", "absent"], "target_id": "p_dst"}
+        assert client.post("/api/people/merge", json=merge, headers=headers).json()["merged"] == 1
+        assert client.post("/api/people/merge", json=merge, headers=headers).json()["merged"] == 0
+        reverse = {"source_ids": ["p_dst"], "target_id": "p_src"}
+        assert client.post("/api/people/merge", json=reverse, headers=headers).status_code == 404
 
 
 

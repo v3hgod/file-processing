@@ -12,6 +12,7 @@ from PIL import Image
 from app.config.settings import Settings
 from app.db.session import get_db_connection
 from app.main import create_app
+from app.plugins import video as video_plugin
 from app.services.dedup_service import auto_dedup_execute
 
 
@@ -53,6 +54,28 @@ def scan(client: TestClient) -> None:
             return
         time.sleep(0.05)
     raise AssertionError("Scan did not complete")
+
+
+def test_direct_video_probe_retries_and_reuses_only_the_same_file_version(tmp_path, monkeypatch):
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"first")
+    probes = []
+
+    def probe(path):
+        probes.append(path)
+        if len(probes) == 1:
+            return {}
+        return {"streams": [{"codec_type": "video", "codec_name": "h264"}]}
+
+    monkeypatch.setattr(video_plugin, "_probe", probe)
+    args = (source, tmp_path / "previews", "clip")
+    assert video_plugin.playable_video(*args) is None
+    for _ in range(5):
+        assert video_plugin.playable_video(*args) == (source, "video/mp4")
+    assert len(probes) == 2
+    source.write_bytes(b"second version")
+    assert video_plugin.playable_video(*args) == (source, "video/mp4")
+    assert len(probes) == 3
 
 
 def test_scans_and_streams_live_photo_resources_and_standalone_video(tmp_path):

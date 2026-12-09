@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, initApiConnection, subscribeEvents } from './api/client';
 import { AiConfigModal } from './components/AiConfigModal';
 import { DonateModal } from './components/DonateModal';
@@ -34,11 +34,12 @@ import { AlbumsView } from './views/AlbumsView';
 import { AllLibraryView, type LibraryPreviewNavigation, type LibraryScope } from './views/AllLibraryView';
 import { DedupView } from './views/DedupView';
 import { HomeView } from './views/HomeView';
-import { MindMapView } from './views/MindMapView';
 import { OrganizeView } from './views/OrganizeView';
 import { PeopleView, PlacesView } from './views/PeoplePlacesViews';
 import { SettingsView } from './views/SettingsView';
 import { TagsView } from './views/TagsView';
+
+const MindMapView = lazy(() => import('./views/MindMapView').then(({ MindMapView }) => ({ default: MindMapView })));
 
 interface RenameModalState {
   open: boolean;
@@ -294,13 +295,16 @@ export function App() {
     setLibraryRefreshToken((n) => n + 1);
   }, []);
 
+  const nodeRequest = useRef(0);
   const refreshAssets = useCallback(async () => {
+    if (activeView !== 'mindmap') return;
+    const request = ++nodeRequest.current;
     const trimmed = query.trim();
     const nodeRes = trimmed
       ? await api.search({ query: trimmed, node_id: selectedNodeId ?? undefined, triage_status: triageFilter })
       : await api.listAssets({ node_id: selectedNodeId ?? undefined, triage_status: triageFilter, limit: 240 });
-    setNodeAssets(nodeRes.items);
-  }, [selectedNodeId, triageFilter, query]);
+    if (request === nodeRequest.current) setNodeAssets(nodeRes.items);
+  }, [activeView, selectedNodeId, triageFilter, query]);
 
   const refreshCoreRef = useRef(refreshCore);
   refreshCoreRef.current = refreshCore;
@@ -309,16 +313,26 @@ export function App() {
 
   useEffect(() => {
     let cleanupSse: (() => void) | undefined;
-    let cleanupStatus: (() => void) | undefined;
+    let generation = 0;
     let updateCheckTimer: ReturnType<typeof setTimeout> | undefined;
 
-    void (async () => {
+    const connect = async () => {
+      const current = ++generation;
+      cleanupSse?.();
+      clearTimeout(updateCheckTimer);
       try {
         await initApiConnection();
+        if (generation !== current) return;
         setReady(true);
         await refreshCoreRef.current();
+        if (generation !== current) return;
+        setSidecarBanner(null);
 
         cleanupSse = subscribeEvents({
+          'system.resync': () => {
+            void Promise.all([refreshCoreRef.current(), refreshAssetsRef.current()])
+              .catch((err) => setSidecarBanner(`刷新图库失败：${String(err)}`));
+          },
           'scan.progress': (data) => setScanStatus(data as ScanStatus),
           'analysis.stage1_ready': () => {
             setLibraryRefreshToken((n) => n + 1);
@@ -371,22 +385,20 @@ export function App() {
             });
         }, 3000);
       } catch (err) {
-        setSidecarBanner(`连接本地后端服务失败：${String(err)}`);
+        if (generation === current) setSidecarBanner(`连接本地后端服务失败：${String(err)}`);
       }
-
-      if (window.organizerBridge) {
-        cleanupStatus = window.organizerBridge.onSidecarStatus((status) => {
-          if (status.state === 'ready') {
-            setSidecarBanner(null);
-            void refreshCoreRef.current();
-          } else if (status.message) {
-            setSidecarBanner(status.message);
-          }
-        });
+    };
+    const cleanupStatus = window.organizerBridge?.onSidecarStatus((status) => {
+      if (status.state === 'ready') {
+        void connect();
+      } else if (status.message) {
+        setSidecarBanner(status.message);
       }
-    })();
+    });
+    void connect();
 
     return () => {
+      ++generation;
       if (updateCheckTimer) clearTimeout(updateCheckTimer);
       cleanupSse?.();
       cleanupStatus?.();
@@ -394,14 +406,18 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || activeView !== 'mindmap') return;
+    setNodeAssets([]);
     const timer = setTimeout(() => {
       void refreshAssets().catch((err) => {
         setSidecarBanner(`加载照片列表失败：${String(err)}`);
       });
     }, 150);
-    return () => clearTimeout(timer);
-  }, [ready, refreshAssets]);
+    return () => {
+      clearTimeout(timer);
+      ++nodeRequest.current;
+    };
+  }, [ready, activeView, refreshAssets]);
 
   useEffect(() => {
     if (!ready || !selectedAlbumId) {
@@ -749,44 +765,46 @@ export function App() {
           )}
 
           {activeView === 'mindmap' && (
-            <MindMapView
-              roots={treeRoots}
-              selectedNodeId={selectedNodeId}
-              onSelectNode={setSelectedNodeId}
-              assets={nodeAssets}
-              triageFilter={triageFilter}
-              onCreateChildNode={async (parentId, name) => {
-                await api.createNode(parentId, name);
-                await refreshCore();
-              }}
-              onRenameNode={async (nodeId, name) => {
-                await api.renameNode(nodeId, name);
-                await Promise.all([refreshCore(), refreshAssets()]);
-              }}
-              onDeleteNode={async (nodeId, migrateTo) => {
-                const res = await api.deleteNode(nodeId, migrateTo);
-                setSidecarBanner(
-                  `已删除分类节点，${res.migrated_assets} 张照片已安全保留并迁移归类。`,
-                );
-                await Promise.all([refreshCore(), refreshAssets()]);
-              }}
-              onDropAssetToNode={handleAssignNode}
-              onBatchAssignNode={async (assetIds, nodeId) => {
-                await api.batchAssignNode(assetIds, nodeId);
-                await Promise.all([refreshCore(), refreshAssets()]);
-              }}
-              onBatchTriage={handleBatchTriage}
-              onBatchTrashJunk={handleBatchTrashJunk}
-              onOpenRenameForAssets={(assetIds, nodeId, scopeLabel) => {
-                setRenameState({
-                  open: true,
-                  assetIds: assetIds.length > 0 ? assetIds : undefined,
-                  nodeId: assetIds.length > 0 ? undefined : nodeId,
-                  scopeLabel,
-                });
-              }}
-              onOpenAsset={openPhoto}
-            />
+            <Suspense fallback={<p role="status">正在加载分类脑图…</p>}>
+              <MindMapView
+                roots={treeRoots}
+                selectedNodeId={selectedNodeId}
+                onSelectNode={setSelectedNodeId}
+                assets={nodeAssets}
+                triageFilter={triageFilter}
+                onCreateChildNode={async (parentId, name) => {
+                  await api.createNode(parentId, name);
+                  await refreshCore();
+                }}
+                onRenameNode={async (nodeId, name) => {
+                  await api.renameNode(nodeId, name);
+                  await Promise.all([refreshCore(), refreshAssets()]);
+                }}
+                onDeleteNode={async (nodeId, migrateTo) => {
+                  const res = await api.deleteNode(nodeId, migrateTo);
+                  setSidecarBanner(
+                    `已删除分类节点，${res.migrated_assets} 张照片已安全保留并迁移归类。`,
+                  );
+                  await Promise.all([refreshCore(), refreshAssets()]);
+                }}
+                onDropAssetToNode={handleAssignNode}
+                onBatchAssignNode={async (assetIds, nodeId) => {
+                  await api.batchAssignNode(assetIds, nodeId);
+                  await Promise.all([refreshCore(), refreshAssets()]);
+                }}
+                onBatchTriage={handleBatchTriage}
+                onBatchTrashJunk={handleBatchTrashJunk}
+                onOpenRenameForAssets={(assetIds, nodeId, scopeLabel) => {
+                  setRenameState({
+                    open: true,
+                    assetIds: assetIds.length > 0 ? assetIds : undefined,
+                    nodeId: assetIds.length > 0 ? undefined : nodeId,
+                    scopeLabel,
+                  });
+                }}
+                onOpenAsset={openPhoto}
+              />
+            </Suspense>
           )}
 
           {activeView === 'albums' && (

@@ -1,6 +1,7 @@
 """Index local video and prepare browser previews using standalone media tools."""
 
 from datetime import datetime
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -56,6 +57,16 @@ def _probe(source: Path) -> dict:
 
 def _stream(metadata: dict, kind: str) -> dict:
     return next((stream for stream in metadata.get("streams", []) if stream.get("codec_type") == kind), {})
+
+
+@lru_cache(maxsize=256)
+def _playback_codecs(source: Path, size: int, mtime_ns: int) -> tuple[str, str | None]:
+    # Range requests for one file version share the same successful probe.
+    metadata = _probe(source)
+    video = _stream(metadata, "video").get("codec_name")
+    if not video:
+        raise ValueError("Video codec unavailable")
+    return video, _stream(metadata, "audio").get("codec_name")
 
 
 def _render(source: Path, destination: Path, options: list[str], timeout: int) -> bool:
@@ -124,10 +135,9 @@ def playable_video(source: Path, preview_dir: Path, asset_id: str, *, compatibil
         destination = preview_dir / f"{asset_id}-{stat.st_size}-{stat.st_mtime_ns}.webm"
         if destination.is_file():
             return destination, "video/webm"
-        metadata = _probe(source)
-        video = _stream(metadata, "video").get("codec_name")
-        audio = _stream(metadata, "audio").get("codec_name")
-        if not video:
+        try:
+            video, audio = _playback_codecs(source, stat.st_size, stat.st_mtime_ns)
+        except ValueError:
             return None
         suffix = source.suffix.lower()
         if not compatibility:
